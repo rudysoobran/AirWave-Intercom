@@ -152,6 +152,18 @@ async function startServer() {
     });
   });
 
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({noServer: true});
+
+  server.on('upgrade', (request, socket, head) => {
+    const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+    if (reqUrl.pathname === '/ws') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    }
+  });
+
   if (isProd) {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
@@ -163,14 +175,15 @@ async function startServer() {
     });
   } else {
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: {server},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
-
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({server, path: '/ws'});
 
   wss.on('connection', (ws, req) => {
     const peerId = crypto.randomUUID().slice(0, 8);
