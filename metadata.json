@@ -1,0 +1,6 @@
+{
+  "name": "AirWave Intercom",
+  "description": "Phone-to-phone Wi-Fi walkie-talkie and low-latency voice intercom for Android and web.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
