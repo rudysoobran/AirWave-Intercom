@@ -42,7 +42,6 @@ import java.net.NetworkInterface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -76,9 +75,11 @@ class WifiAudioEngine(private val context: Context) {
     private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
-    val deviceName: String = (Build.MODEL ?: "Android").take(22)
+    val deviceName: String = Build.MODEL.orEmpty().ifBlank { "Android" }.take(22)
     private val instanceId: String = "${deviceName.replace(" ", "-")}-${(System.currentTimeMillis() % 10000)}"
 
+    @Volatile
+    private var cachedLocalIps: Set<String> = emptySet()
     private val discoveredPeers = ConcurrentHashMap<String, WifiPeer>()
     private var multicastLock: WifiManager.MulticastLock? = null
     private var socket: DatagramSocket? = null
@@ -348,7 +349,6 @@ class WifiAudioEngine(private val context: Context) {
         rxJob?.cancel()
         rxJob = scope.launch {
             val buffer = ByteArray(2048)
-            val localAddresses = getLocalIpv4Addresses()
 
             while (isActive) {
                 val udpSocket = socket ?: break
@@ -361,7 +361,7 @@ class WifiAudioEngine(private val context: Context) {
                 }
 
                 val senderAddress = packet.address ?: continue
-                if (localAddresses.any { it == senderAddress.hostAddress }) continue
+                if (cachedLocalIps.contains(senderAddress.hostAddress)) continue
                 if (packet.length <= 0) continue
 
                 when (buffer[0]) {
@@ -515,7 +515,8 @@ class WifiAudioEngine(private val context: Context) {
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                discoveredPeers.entries.removeIf { it.value.name == serviceInfo.serviceName }
+                val lostName = serviceInfo.serviceName.substringBeforeLast("-")
+                discoveredPeers.entries.removeIf { it.value.name == lostName }
                 publishPeers()
             }
         }
@@ -564,7 +565,9 @@ class WifiAudioEngine(private val context: Context) {
     }
 
     private fun updateNetworkSummary() {
-        val ip = getLocalIpv4Addresses().firstOrNull()
+        val ips = getLocalIpv4Addresses()
+        cachedLocalIps = ips
+        val ip = ips.firstOrNull()
         _localIp.value = ip ?: "No IP"
         val onWifi = isWifiConnected()
         _networkStatus.value = when {

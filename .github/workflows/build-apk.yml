@@ -30,6 +30,12 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Ensure Android SDK licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
       - name: Build Debug APK
         run: gradle -p android assembleDebug --no-daemon
 

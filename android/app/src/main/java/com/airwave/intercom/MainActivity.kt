@@ -425,9 +425,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                         onPress = {
                             if (!hasMicPermission) {
                                 micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                return@onPress
-                            }
-                            if (isDuplexLive) {
+                            } else if (isDuplexLive) {
                                 engine.setDuplexLive(false)
                             } else {
                                 engine.startTransmit()
