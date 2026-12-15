@@ -71,8 +71,8 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlin.math.sin
 
-private const val GITHUB_APK_URL = "https://github.com/rudysoobran/AirWave-Intercom/releases/latest"
-private const val WEB_APP_URL = "https://ais-pre-ge77kjehvkgrzapzp43khd-610505957912.us-east1.run.app/?install=1"
+private const val GITHUB_DIRECT_APK_URL =
+    "https://github.com/rudysoobran/AirWave-Intercom/releases/download/latest/AirWave-Intercom-debug.apk"
 
 class MainActivity : ComponentActivity() {
 
@@ -109,7 +109,6 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
         )
     }
     var showQrModal by remember { mutableStateOf(false) }
-    var qrShowsApk by remember { mutableStateOf(true) }
 
     val micLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -530,7 +529,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
             }
         }
 
-        // Inline Samsung S20 QR Code Strip (tap to enlarge or share)
+        // Inline Samsung S20 QR Code Strip (GitHub direct APK download)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -551,20 +550,20 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                     .padding(4.dp)
             ) {
                 QrMatrixCanvas(
-                    content = if (qrShowsApk) GITHUB_APK_URL else WEB_APP_URL,
+                    content = GITHUB_DIRECT_APK_URL,
                     modifier = Modifier.fillMaxSize()
                 )
             }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Scan QR to Download & Link",
+                    text = "Scan QR to Download APK",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = textPrimary
                 )
                 Text(
-                    text = if (qrShowsApk) "Android APK (GitHub Release)" else "Instant Web App",
+                    text = "GitHub direct APK download",
                     fontSize = 11.sp,
                     color = textSecondary,
                     maxLines = 1,
@@ -614,7 +613,6 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
     }
 
     if (showQrModal) {
-        val activeUrl = if (qrShowsApk) GITHUB_APK_URL else WEB_APP_URL
         Dialog(onDismissRequest = { showQrModal = false }) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
@@ -629,35 +627,11 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = "Scan QR on 2nd Phone",
+                        text = "GitHub Direct APK Download",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = textPrimary
                     )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(segmentBg)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        ModeSegment(
-                            label = "Android APK",
-                            selected = qrShowsApk,
-                            isDark = isDark,
-                            onClick = { qrShowsApk = true },
-                            modifier = Modifier.weight(1f)
-                        )
-                        ModeSegment(
-                            label = "Web App",
-                            selected = !qrShowsApk,
-                            isDark = isDark,
-                            onClick = { qrShowsApk = false },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
 
                     Box(
                         modifier = Modifier
@@ -667,11 +641,11 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                             .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(20.dp))
                             .padding(14.dp)
                     ) {
-                        QrMatrixCanvas(content = activeUrl, modifier = Modifier.fillMaxSize())
+                        QrMatrixCanvas(content = GITHUB_DIRECT_APK_URL, modifier = Modifier.fillMaxSize())
                     }
 
                     Text(
-                        text = activeUrl,
+                        text = GITHUB_DIRECT_APK_URL,
                         fontSize = 11.sp,
                         color = textSecondary,
                         maxLines = 2,
@@ -686,9 +660,9 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                             onClick = {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, activeUrl)
+                                    putExtra(Intent.EXTRA_TEXT, GITHUB_DIRECT_APK_URL)
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share AirWave"))
+                                context.startActivity(Intent.createChooser(sendIntent, "Share AirWave APK"))
                             },
                             modifier = Modifier
                                 .weight(1f)

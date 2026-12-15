@@ -226,7 +226,7 @@ export default function App() {
                   : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
               }`}
             >
-              Pair Phone
+              APK QR
             </button>
             <button
               type="button"
@@ -290,11 +290,7 @@ export default function App() {
         ) : activeTab === 'pair' ? (
           <div className="grid gap-6 lg:grid-cols-12">
             <div className="space-y-6 lg:col-span-7">
-              <QrPairingCard
-                channel={intercom.channel}
-                suggestedChannel={suggestedCode}
-                onActivateSuggestedChannel={handleStartNewChannel}
-              />
+              <QrPairingCard />
 
               {/* Live Nearby Wi-Fi Channels */}
               <div className="rounded-3xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
@@ -757,12 +753,9 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Inline Samsung S20 QR Code Strip (visible on mobile right under Talk trigger) */}
+                  {/* Inline Samsung S20 QR Code Strip (GitHub direct APK download) */}
                   <div className="mt-3 lg:hidden">
                     <QrPairingCard
-                      channel={intercom.channel}
-                      suggestedChannel={suggestedCode}
-                      onActivateSuggestedChannel={handleStartNewChannel}
                       variant="compact"
                       onExpandQr={() => setActiveTab('pair')}
                     />
@@ -847,9 +840,6 @@ export default function App() {
               {!intercom.channel && (
                 <div className="lg:hidden">
                   <QrPairingCard
-                    channel={intercom.channel}
-                    suggestedChannel={suggestedCode}
-                    onActivateSuggestedChannel={handleStartNewChannel}
                     variant="compact"
                     onExpandQr={() => setActiveTab('pair')}
                   />
@@ -857,14 +847,10 @@ export default function App() {
               )}
             </div>
 
-            {/* Right / Secondary Column: QR Download & Link (desktop), Connected Handsets, Settings */}
+            {/* Right / Secondary Column: QR Direct APK Download (desktop), Connected Handsets, Settings */}
             <div className="space-y-5 lg:col-span-5">
               <div className="hidden lg:block">
-                <QrPairingCard
-                  channel={intercom.channel}
-                  suggestedChannel={suggestedCode}
-                  onActivateSuggestedChannel={handleStartNewChannel}
-                />
+                <QrPairingCard />
               </div>
 
               {intercom.channel && (
@@ -1007,7 +993,7 @@ export default function App() {
             }`}
           >
             <QrCode className="h-5 w-5" aria-hidden="true" />
-            <span className="text-[11px] font-semibold tracking-tight">QR & Pair</span>
+            <span className="text-[11px] font-semibold tracking-tight">APK QR</span>
           </button>
 
           <button
