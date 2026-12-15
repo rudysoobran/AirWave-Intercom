@@ -104,6 +104,33 @@ export function playPagerAlert() {
   });
 }
 
+export function primeSpeechSynthesis() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    if (window.speechSynthesis.speaking) return;
+    const silent = new SpeechSynthesisUtterance('');
+    silent.volume = 0;
+    window.speechSynthesis.speak(silent);
+  } catch {
+    // Ignore browser speech synthesis restrictions
+  }
+}
+
+export function speakAirWavePage() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance('AirWave Page');
+    utterance.lang = 'en-US';
+    utterance.rate = 1.0;
+    utterance.pitch = 1.05;
+    utterance.volume = 1.0;
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    // Ignore speech synthesis errors on unsupported browsers
+  }
+}
+
 export function vibratePulse(ms: number | number[]) {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {

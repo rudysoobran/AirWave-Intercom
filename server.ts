@@ -15,6 +15,7 @@ const isProd = process.env.NODE_ENV === 'production';
 
 interface PeerRecord {
   id: string;
+  phoneId: string;
   name: string;
   networkHash: string;
   channel: string | null;
@@ -35,6 +36,41 @@ interface RoomSummary {
 
 const peers = new Map<string, PeerRecord>();
 const rooms = new Map<string, Set<string>>();
+
+function normalizePhoneId(raw: unknown): string | null {
+  const digits = String(raw ?? '').replace(/\D/g, '').slice(0, 2);
+  if (!digits) return null;
+  const num = Number(digits);
+  if (!Number.isInteger(num) || num < 0 || num > 99) return null;
+  return String(num).padStart(2, '0');
+}
+
+function isPhoneIdTaken(phoneId: string, excludePeerId?: string): boolean {
+  for (const peer of peers.values()) {
+    if (excludePeerId && peer.id === excludePeerId) continue;
+    if (peer.phoneId === phoneId) return true;
+  }
+  return false;
+}
+
+function allocateUniquePhoneId(preferred?: string | null, excludePeerId?: string): string {
+  if (preferred && !isPhoneIdTaken(preferred, excludePeerId)) {
+    return preferred;
+  }
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const candidate = String(Math.floor(10 + Math.random() * 90));
+    if (!isPhoneIdTaken(candidate, excludePeerId)) {
+      return candidate;
+    }
+  }
+  for (let n = 1; n <= 99; n++) {
+    const candidate = String(n).padStart(2, '0');
+    if (!isPhoneIdTaken(candidate, excludePeerId)) {
+      return candidate;
+    }
+  }
+  return String(Math.floor(10 + Math.random() * 90));
+}
 
 function getClientIp(req: http.IncomingMessage): string {
   const forwarded = req.headers['x-forwarded-for'];
@@ -62,6 +98,7 @@ function safeSend(ws: WebSocket, payload: unknown) {
 function serializePeer(p: PeerRecord, viewerNetworkHash: string) {
   return {
     id: p.id,
+    phoneId: p.phoneId,
     name: p.name,
     isTalking: p.isTalking,
     isMuted: p.isMuted,
@@ -69,6 +106,28 @@ function serializePeer(p: PeerRecord, viewerNetworkHash: string) {
     sameNetwork: p.networkHash === viewerNetworkHash,
     joinedAt: p.joinedAt,
   };
+}
+
+function getOnlineDirectoryForViewer(viewer: PeerRecord) {
+  return Array.from(peers.values())
+    .filter((p) => p.id !== viewer.id)
+    .map((p) => ({
+      id: p.id,
+      phoneId: p.phoneId,
+      name: p.name,
+      channel: p.channel,
+      sameNetwork: p.networkHash === viewer.networkHash,
+    }))
+    .sort((a, b) => Number(b.sameNetwork) - Number(a.sameNetwork) || a.phoneId.localeCompare(b.phoneId));
+}
+
+function broadcastOnlineDirectory() {
+  for (const peer of peers.values()) {
+    safeSend(peer.ws, {
+      type: 'lobby:online',
+      peers: getOnlineDirectoryForViewer(peer),
+    });
+  }
 }
 
 function getPublicRoomsForViewer(viewerNetworkHash: string): RoomSummary[] {
@@ -132,6 +191,49 @@ function removePeerFromRoom(peer: PeerRecord) {
   peer.channel = null;
   peer.isTalking = false;
   broadcastLobbyRooms();
+  broadcastOnlineDirectory();
+}
+
+function movePeerIntoChannel(peer: PeerRecord, targetChannel: string) {
+  if (peer.channel && peer.channel !== targetChannel) {
+    removePeerFromRoom(peer);
+  }
+  peer.isTalking = false;
+  peer.isMuted = false;
+  peer.channel = targetChannel;
+  peer.joinedAt = Date.now();
+
+  let memberSet = rooms.get(targetChannel);
+  if (!memberSet) {
+    memberSet = new Set<string>();
+    rooms.set(targetChannel, memberSet);
+  }
+  const alreadyMember = memberSet.has(peer.id);
+  memberSet.add(peer.id);
+
+  const existingPeers = Array.from(memberSet)
+    .filter((id) => id !== peer.id)
+    .map((id) => peers.get(id))
+    .filter((p): p is PeerRecord => Boolean(p))
+    .map((p) => serializePeer(p, peer.networkHash));
+
+  safeSend(peer.ws, {
+    type: 'channel:joined',
+    channel: targetChannel,
+    selfId: peer.id,
+    phoneId: peer.phoneId,
+    peers: existingPeers,
+  });
+
+  if (!alreadyMember) {
+    broadcastToRoom(targetChannel, peer.id, (recipient) => ({
+      type: 'peer:joined',
+      peer: serializePeer(peer, recipient.networkHash),
+    }));
+  }
+
+  broadcastLobbyRooms();
+  broadcastOnlineDirectory();
 }
 
 async function startServer() {
@@ -188,9 +290,11 @@ async function startServer() {
   wss.on('connection', (ws, req) => {
     const peerId = crypto.randomUUID().slice(0, 8);
     const networkHash = hashNetwork(getClientIp(req));
+    const initialPhoneId = allocateUniquePhoneId();
     const peer: PeerRecord = {
       id: peerId,
-      name: `Phone-${peerId.slice(0, 4).toUpperCase()}`,
+      phoneId: initialPhoneId,
+      name: `Phone-${initialPhoneId}`,
       networkHash,
       channel: null,
       isPublic: false,
@@ -208,11 +312,15 @@ async function startServer() {
     safeSend(ws, {
       type: 'session:init',
       peerId,
+      phoneId: initialPhoneId,
+      defaultName: peer.name,
       networkHash,
       autoChannel,
       internetChannel,
       rooms: getPublicRoomsForViewer(networkHash),
+      onlinePeers: getOnlineDirectoryForViewer(peer),
     });
+    broadcastOnlineDirectory();
 
     let isAlive = true;
     ws.on('pong', () => {
@@ -238,52 +346,57 @@ async function startServer() {
 
       const type = String(msg.type || '');
 
+      if (type === 'peer:register') {
+        const requestedPhoneId = normalizePhoneId(msg.phoneId);
+        const assignedPhoneId = allocateUniquePhoneId(requestedPhoneId, peer.id);
+        peer.phoneId = assignedPhoneId;
+        const cleanName = String(msg.name || '').trim().slice(0, 28);
+        if (cleanName) {
+          peer.name = cleanName;
+        }
+        if (requestedPhoneId !== assignedPhoneId) {
+          safeSend(ws, {
+            type: 'identity:assigned',
+            phoneId: assignedPhoneId,
+            name: peer.name,
+          });
+        }
+        if (peer.channel) {
+          broadcastToRoom(peer.channel, peer.id, (recipient) => ({
+            type: 'peer:updated',
+            peer: serializePeer(peer, recipient.networkHash),
+          }));
+        }
+        broadcastOnlineDirectory();
+        return;
+      }
+
       if (type === 'channel:join') {
         const rawChannel = String(msg.channel || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20);
         if (!rawChannel) return;
+
+        const requestedPhoneId = normalizePhoneId(msg.phoneId);
+        if (requestedPhoneId) {
+          const assigned = allocateUniquePhoneId(requestedPhoneId, peer.id);
+          peer.phoneId = assigned;
+          if (assigned !== requestedPhoneId) {
+            safeSend(ws, {
+              type: 'identity:assigned',
+              phoneId: assigned,
+              name: peer.name,
+            });
+          }
+        }
 
         const cleanName = String(msg.name || peer.name).trim().slice(0, 28) || peer.name;
         const isPublic = Boolean(msg.isPublic);
         const mode = msg.mode === 'duplex' ? 'duplex' : 'ptt';
 
-        if (peer.channel && peer.channel !== rawChannel) {
-          removePeerFromRoom(peer);
-        }
-
         peer.name = cleanName;
         peer.isPublic = isPublic;
         peer.mode = mode;
-        peer.isTalking = false;
-        peer.isMuted = false;
-        peer.channel = rawChannel;
-        peer.joinedAt = Date.now();
 
-        let memberSet = rooms.get(rawChannel);
-        if (!memberSet) {
-          memberSet = new Set<string>();
-          rooms.set(rawChannel, memberSet);
-        }
-        memberSet.add(peer.id);
-
-        const existingPeers = Array.from(memberSet)
-          .filter((id) => id !== peer.id)
-          .map((id) => peers.get(id))
-          .filter((p): p is PeerRecord => Boolean(p))
-          .map((p) => serializePeer(p, peer.networkHash));
-
-        safeSend(ws, {
-          type: 'channel:joined',
-          channel: rawChannel,
-          selfId: peer.id,
-          peers: existingPeers,
-        });
-
-        broadcastToRoom(rawChannel, peer.id, (recipient) => ({
-          type: 'peer:joined',
-          peer: serializePeer(peer, recipient.networkHash),
-        }));
-
-        broadcastLobbyRooms();
+        movePeerIntoChannel(peer, rawChannel);
         return;
       }
 
@@ -293,6 +406,27 @@ async function startServer() {
       }
 
       if (type === 'peer:update') {
+        if (msg.phoneId !== undefined) {
+          const nextPhoneId = normalizePhoneId(msg.phoneId);
+          if (!nextPhoneId) {
+            safeSend(ws, {
+              type: 'party:error',
+              message: 'Enter a valid 2-digit Phone ID (00-99).',
+            });
+          } else if (isPhoneIdTaken(nextPhoneId, peer.id)) {
+            safeSend(ws, {
+              type: 'party:error',
+              message: `Phone ID ${nextPhoneId} is already in use by another online phone.`,
+            });
+            safeSend(ws, {
+              type: 'identity:assigned',
+              phoneId: peer.phoneId,
+              name: peer.name,
+            });
+          } else {
+            peer.phoneId = nextPhoneId;
+          }
+        }
         if (typeof msg.name === 'string' && msg.name.trim()) {
           peer.name = msg.name.trim().slice(0, 28);
         }
@@ -316,6 +450,63 @@ async function startServer() {
             peer: serializePeer(peer, recipient.networkHash),
           }));
         }
+        broadcastOnlineDirectory();
+        return;
+      }
+
+      if (type === 'party:add') {
+        const targetPhoneId = normalizePhoneId(msg.targetPhoneId);
+        if (!targetPhoneId) {
+          safeSend(ws, {
+            type: 'party:error',
+            message: 'Enter a 2-digit Phone ID to add.',
+          });
+          return;
+        }
+        if (targetPhoneId === peer.phoneId) {
+          safeSend(ws, {
+            type: 'party:error',
+            message: 'That is your own Phone ID.',
+          });
+          return;
+        }
+        const target = Array.from(peers.values()).find(
+          (p) => p.phoneId === targetPhoneId && p.id !== peer.id,
+        );
+        if (!target) {
+          safeSend(ws, {
+            type: 'party:error',
+            message: `Phone ID ${targetPhoneId} is not online right now.`,
+          });
+          return;
+        }
+
+        if (!peer.channel) {
+          peer.isPublic = true;
+          movePeerIntoChannel(peer, 'AIRWAVE-NET');
+        }
+        const activeChannel = peer.channel!;
+
+        if (target.channel === activeChannel) {
+          safeSend(ws, {
+            type: 'party:status',
+            message: `ID ${target.phoneId} (${target.name}) is already in this call.`,
+          });
+          return;
+        }
+
+        target.isPublic = peer.isPublic;
+        movePeerIntoChannel(target, activeChannel);
+        safeSend(target.ws, {
+          type: 'party:invited',
+          channel: activeChannel,
+          fromPhoneId: peer.phoneId,
+          fromName: peer.name,
+        });
+        safeSend(ws, {
+          type: 'party:status',
+          message: `Added ID ${target.phoneId} (${target.name}) to call.`,
+        });
         return;
       }
 
@@ -341,6 +532,7 @@ async function startServer() {
         broadcastToRoom(peer.channel, peer.id, () => ({
           type: 'audio:frame',
           fromPeerId: peer.id,
+          fromPhoneId: peer.phoneId,
           fromName: peer.name,
           data: pcmBase64,
         }));
@@ -355,6 +547,7 @@ async function startServer() {
           type: 'channel:nudge',
           id: crypto.randomUUID().slice(0, 8),
           fromPeerId: peer.id,
+          fromPhoneId: peer.phoneId,
           fromName: peer.name,
           text,
           kind,
@@ -367,6 +560,7 @@ async function startServer() {
       clearInterval(heartbeat);
       removePeerFromRoom(peer);
       peers.delete(peer.id);
+      broadcastOnlineDirectory();
     });
   });
 

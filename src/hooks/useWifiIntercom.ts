@@ -5,6 +5,8 @@ import {
   playKeyDownChime,
   playPagerAlert,
   playRogerBeep,
+  primeSpeechSynthesis,
+  speakAirWavePage,
   vibratePulse,
 } from '../utils/audioChimes';
 
@@ -13,6 +15,7 @@ export type SignalingStatus = 'connecting' | 'connected' | 'reconnecting';
 
 export interface PeerInfo {
   id: string;
+  phoneId?: string;
   name: string;
   isTalking: boolean;
   isMuted: boolean;
@@ -22,6 +25,19 @@ export interface PeerInfo {
   connectionState?: RTCPeerConnectionState;
   routeLabel?: string;
   rttMs?: number | null;
+}
+
+export interface OnlineDirectoryPeer {
+  id: string;
+  phoneId: string;
+  name: string;
+  channel: string | null;
+  sameNetwork: boolean;
+}
+
+export interface PartyNotice {
+  kind: 'status' | 'error';
+  text: string;
 }
 
 export interface RoomSummary {
@@ -110,30 +126,50 @@ function decodeBase64ToFloat32(b64: string): {samples: Float32Array; peak: numbe
   }
 }
 
-function detectDefaultDeviceName(): string {
-  if (typeof navigator === 'undefined') return 'Android Phone';
+function detectDefaultDevicePrefix(): string {
+  if (typeof navigator === 'undefined') return 'Phone';
   const ua = navigator.userAgent;
   if (/Pixel\s?\d+/i.test(ua)) {
-    const match = ua.match(/Pixel\s?\d+[a-zA-Z\s]?/i);
-    if (match) return match[0].trim();
+    const match = ua.match(/Pixel\s?\d+/i);
+    if (match) return match[0].replace(/\s+/g, '');
   }
-  if (/SM-[A-Z0-9]+/i.test(ua)) return 'Samsung Galaxy';
-  if (/Android/i.test(ua)) return 'Android Phone';
+  if (/SM-[A-Z0-9]+/i.test(ua)) return 'Samsung';
+  if (/Android/i.test(ua)) return 'Android';
   if (/iPhone/i.test(ua)) return 'iPhone';
-  if (/Macintosh/i.test(ua)) return 'Mac Desktop';
-  return 'Web Handset';
+  if (/Macintosh/i.test(ua)) return 'Mac';
+  return 'Unit';
+}
+
+function getOrCreateInstallIdentity(): {phoneId: string; deviceName: string} {
+  const randomId = String(Math.floor(10 + Math.random() * 90));
+  const prefix = detectDefaultDevicePrefix();
+  try {
+    let storedId = (localStorage.getItem('airwave_phone_id') || '').replace(/\D/g, '').slice(0, 2);
+    if (storedId.length !== 2) {
+      storedId = randomId;
+      localStorage.setItem('airwave_phone_id', storedId);
+    }
+    let storedName = (localStorage.getItem('airwave_device_name') || '').trim();
+    if (!storedName) {
+      storedName = `${prefix}-${storedId}`;
+      localStorage.setItem('airwave_device_name', storedName);
+    }
+    return {phoneId: storedId, deviceName: storedName};
+  } catch {
+    return {phoneId: randomId, deviceName: `${prefix}-${randomId}`};
+  }
 }
 
 export function useWifiIntercom() {
+  const initialIdentityRef = useRef<{phoneId: string; deviceName: string} | null>(null);
+  if (!initialIdentityRef.current) {
+    initialIdentityRef.current = getOrCreateInstallIdentity();
+  }
+
   const [signalingStatus, setSignalingStatus] = useState<SignalingStatus>('connecting');
   const [selfId, setSelfId] = useState<string>('');
-  const [deviceName, setDeviceName] = useState<string>(() => {
-    try {
-      return localStorage.getItem('airwave_device_name') || detectDefaultDeviceName();
-    } catch {
-      return detectDefaultDeviceName();
-    }
-  });
+  const [phoneId, setPhoneId] = useState<string>(initialIdentityRef.current.phoneId);
+  const [deviceName, setDeviceName] = useState<string>(initialIdentityRef.current.deviceName);
   const [channel, setChannel] = useState<string | null>(null);
   const [autoChannel, setAutoChannel] = useState<string | null>(null);
   const [internetChannel, setInternetChannel] = useState<string | null>(null);
@@ -144,6 +180,8 @@ export function useWifiIntercom() {
   const [micReady, setMicReady] = useState<boolean>(false);
   const [micError, setMicError] = useState<string | null>(null);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
+  const [onlinePeers, setOnlinePeers] = useState<OnlineDirectoryPeer[]>([]);
+  const [partyNotice, setPartyNotice] = useState<PartyNotice | null>(null);
   const [lobbyRooms, setLobbyRooms] = useState<RoomSummary[]>([]);
   const [messages, setMessages] = useState<ChannelMessage[]>([]);
   const [incomingPage, setIncomingPage] = useState<IncomingPage | null>(null);
@@ -177,6 +215,7 @@ export function useWifiIntercom() {
   const relayRxLevelRef = useRef<number>(0);
 
   const selfIdRef = useRef<string>(selfId);
+  const phoneIdRef = useRef<string>(phoneId);
   const talkModeRef = useRef<TalkMode>(talkMode);
   const isTalkingRef = useRef<boolean>(isTalking);
   const isMutedRef = useRef<boolean>(isMuted);
@@ -187,6 +226,7 @@ export function useWifiIntercom() {
   const peersRef = useRef<PeerInfo[]>(peers);
 
   selfIdRef.current = selfId;
+  phoneIdRef.current = phoneId;
   talkModeRef.current = talkMode;
   isTalkingRef.current = isTalking;
   isMutedRef.current = isMuted;
@@ -238,6 +278,9 @@ export function useWifiIntercom() {
   const triggerBackgroundPageWake = useCallback((fromName: string) => {
     playPagerAlert();
     vibratePulse([220, 100, 220, 100, 320]);
+    window.setTimeout(() => {
+      speakAirWavePage();
+    }, 280);
 
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
       document.title = `PAGE from ${fromName} — AirWave`;
@@ -316,6 +359,32 @@ export function useWifiIntercom() {
     source.start(nextRelayPlayTimeRef.current);
     nextRelayPlayTimeRef.current += buffer.duration;
   }, []);
+
+  const dismissPartyNotice = useCallback(() => {
+    setPartyNotice(null);
+  }, []);
+
+  useEffect(() => {
+    if (!partyNotice) return;
+    const timer = window.setTimeout(() => setPartyNotice(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [partyNotice]);
+
+  const updatePhoneId = useCallback(
+    (rawId: string) => {
+      const digits = rawId.replace(/\D/g, '').slice(0, 2);
+      setPhoneId(digits);
+      if (digits.length === 2) {
+        try {
+          localStorage.setItem('airwave_phone_id', digits);
+        } catch {
+          // Ignore storage restrictions
+        }
+        sendWs({type: 'peer:update', phoneId: digits});
+      }
+    },
+    [sendWs],
+  );
 
   const updateDeviceName = useCallback(
     (name: string) => {
@@ -714,7 +783,8 @@ export function useWifiIntercom() {
             JSON.stringify({
               type: 'channel:join',
               channel: channelRef.current,
-              name: deviceNameRef.current.trim() || detectDefaultDeviceName(),
+              phoneId: phoneIdRef.current,
+              name: deviceNameRef.current.trim() || `${detectDefaultDevicePrefix()}-${phoneIdRef.current}`,
               isPublic: isPublicRef.current,
               mode: talkModeRef.current,
             }),
@@ -745,6 +815,59 @@ export function useWifiIntercom() {
           if (Array.isArray(msg.rooms)) {
             setLobbyRooms(msg.rooms as RoomSummary[]);
           }
+          if (Array.isArray(msg.onlinePeers)) {
+            setOnlinePeers(msg.onlinePeers as OnlineDirectoryPeer[]);
+          }
+          ws.send(
+            JSON.stringify({
+              type: 'peer:register',
+              phoneId: phoneIdRef.current,
+              name: deviceNameRef.current.trim() || `${detectDefaultDevicePrefix()}-${phoneIdRef.current}`,
+            }),
+          );
+          return;
+        }
+
+        if (type === 'identity:assigned') {
+          const assignedPhoneId = String(msg.phoneId || '').replace(/\D/g, '').slice(0, 2);
+          if (assignedPhoneId.length === 2) {
+            setPhoneId(assignedPhoneId);
+            phoneIdRef.current = assignedPhoneId;
+            try {
+              localStorage.setItem('airwave_phone_id', assignedPhoneId);
+            } catch {
+              // Ignore storage restrictions
+            }
+          }
+          return;
+        }
+
+        if (type === 'lobby:online') {
+          if (Array.isArray(msg.peers)) {
+            setOnlinePeers(msg.peers as OnlineDirectoryPeer[]);
+          }
+          return;
+        }
+
+        if (type === 'party:status') {
+          setPartyNotice({kind: 'status', text: String(msg.message || '')});
+          return;
+        }
+
+        if (type === 'party:error') {
+          setPartyNotice({kind: 'error', text: String(msg.message || '')});
+          return;
+        }
+
+        if (type === 'party:invited') {
+          const fromPhoneId = String(msg.fromPhoneId || '');
+          const fromName = String(msg.fromName || 'Phone');
+          playCallPing(true);
+          vibratePulse(60);
+          setPartyNotice({
+            kind: 'status',
+            text: `Linked with ${fromPhoneId ? `ID ${fromPhoneId} · ` : ''}${fromName}`,
+          });
           return;
         }
 
@@ -756,8 +879,12 @@ export function useWifiIntercom() {
         }
 
         if (type === 'channel:joined') {
+          const nextChannel = String(msg.channel || '');
           const joinedPeers = (Array.isArray(msg.peers) ? msg.peers : []) as PeerInfo[];
-          setChannel(String(msg.channel || ''));
+          if (channelRef.current && channelRef.current !== nextChannel) {
+            cleanupAllPeers();
+          }
+          setChannel(nextChannel);
           setPeers(joinedPeers);
           return;
         }
@@ -914,6 +1041,7 @@ export function useWifiIntercom() {
 
       manualLeftRef.current = false;
       getSharedAudioContext();
+      primeSpeechSynthesis();
       await ensureMicrophone({silent: options?.silentMic});
 
       cleanupAllPeers();
@@ -929,7 +1057,8 @@ export function useWifiIntercom() {
       sendWs({
         type: 'channel:join',
         channel: cleanChannel,
-        name: deviceNameRef.current.trim() || detectDefaultDeviceName(),
+        phoneId: phoneIdRef.current,
+        name: deviceNameRef.current.trim() || `${detectDefaultDevicePrefix()}-${phoneIdRef.current}`,
         isPublic: nextPublic,
         mode: talkModeRef.current,
       });
@@ -969,6 +1098,7 @@ export function useWifiIntercom() {
   const startTalking = useCallback(async () => {
     if (!channelRef.current || talkModeRef.current !== 'ptt') return;
     getSharedAudioContext();
+    primeSpeechSynthesis();
     if (!localStreamRef.current) {
       const stream = await ensureMicrophone();
       if (!stream) return;
@@ -1034,10 +1164,25 @@ export function useWifiIntercom() {
   const sendPage = useCallback(() => {
     if (!channelRef.current) return;
     getSharedAudioContext();
+    primeSpeechSynthesis();
     playCallPing(true);
     vibratePulse(35);
-    sendWs({type: 'channel:nudge', text: 'Pager Alert', kind: 'page'});
+    sendWs({type: 'channel:nudge', text: 'AirWave Page', kind: 'page'});
   }, [sendWs]);
+
+  const addPartyByPhoneId = useCallback(
+    (rawTargetId: string) => {
+      const cleanId = rawTargetId.replace(/\D/g, '').slice(0, 2);
+      if (!cleanId) {
+        setPartyNotice({kind: 'error', text: 'Enter a 2-digit Phone ID to add.'});
+        return;
+      }
+      primeSpeechSynthesis();
+      const padded = cleanId.padStart(2, '0');
+      sendWs({type: 'party:add', targetPhoneId: padded});
+    },
+    [sendWs],
+  );
 
   const updateAudioSettings = useCallback(
     async (patch: Partial<AudioSettings>) => {
@@ -1068,6 +1213,8 @@ export function useWifiIntercom() {
   return {
     signalingStatus,
     selfId,
+    phoneId,
+    updatePhoneId,
     deviceName,
     updateDeviceName,
     channel,
@@ -1085,6 +1232,10 @@ export function useWifiIntercom() {
     micError,
     ensureMicrophone,
     peers,
+    onlinePeers,
+    partyNotice,
+    dismissPartyNotice,
+    addPartyByPhoneId,
     lobbyRooms,
     messages,
     incomingPage,

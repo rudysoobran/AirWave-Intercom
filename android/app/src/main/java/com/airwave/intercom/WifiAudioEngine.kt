@@ -22,6 +22,7 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -48,18 +49,29 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.math.sqrt
+import kotlin.random.Random
 
 data class WifiPeer(
     val id: String,
+    val phoneId: String = "",
     val name: String,
     val address: InetAddress,
     val port: Int,
     val lastSeenMs: Long,
     val source: String = "Wi-Fi"
+)
+
+data class OnlineDirectoryPeer(
+    val id: String,
+    val phoneId: String,
+    val name: String,
+    val channel: String?,
+    val sameNetwork: Boolean
 )
 
 class WifiAudioEngine(private val context: Context) {
@@ -92,8 +104,30 @@ class WifiAudioEngine(private val context: Context) {
         .connectTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    val deviceName: String = Build.MODEL.orEmpty().ifBlank { "Android" }.take(22)
-    private val instanceId: String = "${deviceName.replace(" ", "-")}-${(System.currentTimeMillis() % 10000)}"
+    private val prefs = context.getSharedPreferences("airwave_prefs", Context.MODE_PRIVATE)
+
+    private val initialIdentity: Pair<String, String> = run {
+        val existingId = prefs.getString("phone_id", null)?.filter { it.isDigit() }?.take(2)
+        val pid = if (existingId != null && existingId.length == 2) {
+            existingId
+        } else {
+            val generated = Random.nextInt(10, 100).toString()
+            prefs.edit().putString("phone_id", generated).apply()
+            generated
+        }
+        val modelPrefix = Build.MODEL.orEmpty().ifBlank { "Android" }.replace(" ", "").take(12)
+        val existingName = prefs.getString("device_name", null)?.trim()
+        val uname = if (!existingName.isNullOrEmpty()) {
+            existingName
+        } else {
+            val generatedName = "$modelPrefix-$pid"
+            prefs.edit().putString("device_name", generatedName).apply()
+            generatedName
+        }
+        pid to uname
+    }
+
+    private val instanceId: String = "${initialIdentity.second.replace(" ", "-")}-${(System.currentTimeMillis() % 10000)}"
 
     @Volatile
     private var cachedLocalIps: Set<String> = emptySet()
@@ -108,6 +142,12 @@ class WifiAudioEngine(private val context: Context) {
     private var internetConnected = false
     @Volatile
     private var selfWsId: String = ""
+    @Volatile
+    private var activeChannel: String = INTERNET_CHANNEL
+
+    private var textToSpeech: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
 
     private var audioTrack: AudioTrack? = null
     private var audioRecord: AudioRecord? = null
@@ -124,8 +164,23 @@ class WifiAudioEngine(private val context: Context) {
 
     var onIncomingPage: ((String) -> Unit)? = null
 
+    private val _phoneId = MutableStateFlow(initialIdentity.first)
+    val phoneId: StateFlow<String> = _phoneId.asStateFlow()
+
+    private val _deviceName = MutableStateFlow(initialIdentity.second)
+    val deviceName: StateFlow<String> = _deviceName.asStateFlow()
+
     private val _peers = MutableStateFlow<List<WifiPeer>>(emptyList())
     val peers: StateFlow<List<WifiPeer>> = _peers.asStateFlow()
+
+    private val _onlinePeers = MutableStateFlow<List<OnlineDirectoryPeer>>(emptyList())
+    val onlinePeers: StateFlow<List<OnlineDirectoryPeer>> = _onlinePeers.asStateFlow()
+
+    private val _partyNotice = MutableStateFlow<String?>(null)
+    val partyNotice: StateFlow<String?> = _partyNotice.asStateFlow()
+
+    private val _currentChannel = MutableStateFlow(INTERNET_CHANNEL)
+    val currentChannel: StateFlow<String> = _currentChannel.asStateFlow()
 
     private val _isTransmitting = MutableStateFlow(false)
     val isTransmitting: StateFlow<Boolean> = _isTransmitting.asStateFlow()
@@ -162,6 +217,7 @@ class WifiAudioEngine(private val context: Context) {
         if (started) return
         started = true
 
+        initTextToSpeech()
         acquireMulticastLock()
         updateNetworkSummary()
         openSocket()
@@ -186,6 +242,59 @@ class WifiAudioEngine(private val context: Context) {
 
     fun dismissPage() {
         _lastPageFrom.value = null
+    }
+
+    fun dismissPartyNotice() {
+        _partyNotice.value = null
+    }
+
+    fun updatePhoneId(rawId: String) {
+        val digits = rawId.filter { it.isDigit() }.take(2)
+        _phoneId.value = digits
+        if (digits.length == 2) {
+            prefs.edit().putString("phone_id", digits).apply()
+            if (internetConnected) {
+                val json = JSONObject().apply {
+                    put("type", "peer:update")
+                    put("phoneId", digits)
+                }
+                webSocket?.send(json.toString())
+            }
+        }
+    }
+
+    fun updateDeviceName(rawName: String) {
+        val cleaned = rawName.take(28)
+        _deviceName.value = cleaned
+        val trimmed = cleaned.trim()
+        if (trimmed.isNotEmpty()) {
+            prefs.edit().putString("device_name", trimmed).apply()
+            if (internetConnected) {
+                val json = JSONObject().apply {
+                    put("type", "peer:update")
+                    put("name", trimmed)
+                }
+                webSocket?.send(json.toString())
+            }
+        }
+    }
+
+    fun addPartyByPhoneId(rawTargetId: String) {
+        val digits = rawTargetId.filter { it.isDigit() }.take(2)
+        if (digits.isEmpty()) {
+            _partyNotice.value = "Enter a 2-digit Phone ID to add."
+            return
+        }
+        val padded = digits.padStart(2, '0')
+        if (!internetConnected) {
+            _partyNotice.value = "Connect to Internet to add Phone ID $padded."
+            return
+        }
+        val json = JSONObject().apply {
+            put("type", "party:add")
+            put("targetPhoneId", padded)
+        }
+        webSocket?.send(json.toString())
     }
 
     fun setDuplexLive(live: Boolean) {
@@ -281,7 +390,8 @@ class WifiAudioEngine(private val context: Context) {
 
     fun pagePeers() {
         scope.launch {
-            val nameBytes = deviceName.toByteArray(Charsets.UTF_8)
+            val senderLabel = "${_phoneId.value} · ${_deviceName.value}".trim()
+            val nameBytes = senderLabel.toByteArray(Charsets.UTF_8)
             val payload = ByteArray(1 + nameBytes.size)
             payload[0] = PACKET_PAGE
             System.arraycopy(nameBytes, 0, payload, 1, nameBytes.size)
@@ -289,7 +399,7 @@ class WifiAudioEngine(private val context: Context) {
 
             val wsPayload = JSONObject().apply {
                 put("type", "channel:nudge")
-                put("text", "Pager Alert")
+                put("text", "AirWave Page")
                 put("kind", "page")
             }
             webSocket?.send(wsPayload.toString())
@@ -303,6 +413,12 @@ class WifiAudioEngine(private val context: Context) {
         beaconJob?.cancel()
         wsReconnectJob?.cancel()
         stopNsd()
+        runCatching {
+            textToSpeech?.stop()
+            textToSpeech?.shutdown()
+        }
+        textToSpeech = null
+        ttsReady = false
         runCatching { webSocket?.close(1000, "Service stopped") }
         webSocket = null
         internetConnected = false
@@ -333,8 +449,9 @@ class WifiAudioEngine(private val context: Context) {
                 internetConnected = true
                 val joinMsg = JSONObject().apply {
                     put("type", "channel:join")
-                    put("channel", INTERNET_CHANNEL)
-                    put("name", deviceName)
+                    put("channel", activeChannel)
+                    put("phoneId", _phoneId.value)
+                    put("name", _deviceName.value.ifBlank { "Android-${_phoneId.value}" })
                     put("isPublic", true)
                     put("mode", if (_isDuplexLive.value) "duplex" else "ptt")
                 }
@@ -349,6 +466,7 @@ class WifiAudioEngine(private val context: Context) {
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 internetConnected = false
                 internetPeers.clear()
+                _onlinePeers.value = emptyList()
                 publishPeers()
                 updateNetworkSummary()
                 scheduleInternetReconnect()
@@ -357,6 +475,7 @@ class WifiAudioEngine(private val context: Context) {
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 internetConnected = false
                 internetPeers.clear()
+                _onlinePeers.value = emptyList()
                 publishPeers()
                 updateNetworkSummary()
                 scheduleInternetReconnect()
@@ -380,9 +499,51 @@ class WifiAudioEngine(private val context: Context) {
         when (json.optString("type")) {
             "session:init" -> {
                 selfWsId = json.optString("peerId")
+                val reg = JSONObject().apply {
+                    put("type", "peer:register")
+                    put("phoneId", _phoneId.value)
+                    put("name", _deviceName.value.ifBlank { "Android-${_phoneId.value}" })
+                }
+                webSocket?.send(reg.toString())
+                parseOnlinePeers(json.optJSONArray("onlinePeers"))
+            }
+
+            "identity:assigned" -> {
+                val assignedId = json.optString("phoneId").filter { it.isDigit() }.take(2)
+                if (assignedId.length == 2) {
+                    _phoneId.value = assignedId
+                    prefs.edit().putString("phone_id", assignedId).apply()
+                }
+            }
+
+            "lobby:online" -> {
+                parseOnlinePeers(json.optJSONArray("peers"))
+            }
+
+            "party:status" -> {
+                _partyNotice.value = json.optString("message").ifBlank { null }
+            }
+
+            "party:error" -> {
+                _partyNotice.value = json.optString("message").ifBlank { null }
+            }
+
+            "party:invited" -> {
+                val fromPid = json.optString("fromPhoneId")
+                val fromName = json.optString("fromName", "Phone")
+                _partyNotice.value = if (fromPid.isNotBlank()) {
+                    "Linked with $fromPid · $fromName"
+                } else {
+                    "Linked with $fromName"
+                }
             }
 
             "channel:joined" -> {
+                val joinedChannel = json.optString("channel", activeChannel)
+                if (joinedChannel.isNotBlank()) {
+                    activeChannel = joinedChannel
+                    _currentChannel.value = joinedChannel
+                }
                 internetPeers.clear()
                 val arr = json.optJSONArray("peers")
                 if (arr != null) {
@@ -393,6 +554,7 @@ class WifiAudioEngine(private val context: Context) {
                         if (pid.isBlank()) continue
                         internetPeers["net-$pid"] = WifiPeer(
                             id = "net-$pid",
+                            phoneId = p.optString("phoneId", ""),
                             name = p.optString("name", "Phone"),
                             address = InetAddress.getLoopbackAddress(),
                             port = 0,
@@ -411,6 +573,7 @@ class WifiAudioEngine(private val context: Context) {
                 if (pid.isBlank()) return
                 internetPeers["net-$pid"] = WifiPeer(
                     id = "net-$pid",
+                    phoneId = p.optString("phoneId", ""),
                     name = p.optString("name", "Phone"),
                     address = InetAddress.getLoopbackAddress(),
                     port = 0,
@@ -427,6 +590,7 @@ class WifiAudioEngine(private val context: Context) {
                 if (pid.isBlank()) return
                 val existing = internetPeers["net-$pid"] ?: return
                 internetPeers["net-$pid"] = existing.copy(
+                    phoneId = p.optString("phoneId", existing.phoneId),
                     name = p.optString("name", existing.name),
                     lastSeenMs = System.currentTimeMillis()
                 )
@@ -452,7 +616,9 @@ class WifiAudioEngine(private val context: Context) {
                     audioTrack?.write(pcm, 0, pcm.size)
                     _rxLevel.value = computePcmLevel(pcm, pcm.size)
                     lastRxAudioMs = System.currentTimeMillis()
-                    _activeTalker.value = json.optString("fromName", "Internet Phone")
+                    val fromPhoneId = json.optString("fromPhoneId")
+                    val fromName = json.optString("fromName", "Internet Phone")
+                    _activeTalker.value = if (fromPhoneId.isNotBlank()) "$fromPhoneId · $fromName" else fromName
                 }
             }
 
@@ -461,11 +627,37 @@ class WifiAudioEngine(private val context: Context) {
                 if (fromId == selfWsId) return
                 val kind = json.optString("kind")
                 if (kind == "page" || kind == "alert") {
-                    val senderName = json.optString("fromName", "Remote Phone")
-                    handleIncomingPage(senderName)
+                    val fromPid = json.optString("fromPhoneId")
+                    val fromName = json.optString("fromName", "Remote Phone")
+                    val label = if (fromPid.isNotBlank()) "$fromPid · $fromName" else fromName
+                    handleIncomingPage(label)
                 }
             }
         }
+    }
+
+    private fun parseOnlinePeers(arr: org.json.JSONArray?) {
+        if (arr == null) return
+        val list = mutableListOf<OnlineDirectoryPeer>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val id = item.optString("id")
+            val pid = item.optString("phoneId")
+            val name = item.optString("name", "Phone")
+            if (id.isNotBlank() && pid.isNotBlank()) {
+                val ch = if (item.isNull("channel")) null else item.optString("channel").ifBlank { null }
+                list.add(
+                    OnlineDirectoryPeer(
+                        id = id,
+                        phoneId = pid,
+                        name = name,
+                        channel = ch,
+                        sameNetwork = item.optBoolean("sameNetwork", false)
+                    )
+                )
+            }
+        }
+        _onlinePeers.value = list
     }
 
     private fun sendWsPeerUpdate(
@@ -500,7 +692,42 @@ class WifiAudioEngine(private val context: Context) {
         _lastPageFrom.value = senderName
         playPagerChime()
         vibratePager()
+        speakAirWavePage()
         onIncomingPage?.invoke(senderName)
+    }
+
+    private fun initTextToSpeech() {
+        runCatching {
+            textToSpeech = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    runCatching {
+                        textToSpeech?.language = Locale.US
+                        textToSpeech?.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        ttsReady = true
+                    }
+                }
+            }
+        }
+    }
+
+    private fun speakAirWavePage() {
+        if (!ttsReady) return
+        scope.launch {
+            delay(260)
+            runCatching {
+                textToSpeech?.speak(
+                    "AirWave Page",
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "airwave_page_${System.currentTimeMillis()}"
+                )
+            }
+        }
     }
 
     private fun acquireMulticastLock() {
@@ -684,7 +911,8 @@ class WifiAudioEngine(private val context: Context) {
     private fun sendHelloBroadcast() {
         val udpSocket = socket ?: return
         runCatching {
-            val helloText = if (selfWsId.isNotBlank()) "$deviceName\n$selfWsId" else deviceName
+            val label = "${_phoneId.value} · ${_deviceName.value}"
+            val helloText = if (selfWsId.isNotBlank()) "$label\n$selfWsId" else label
             val nameBytes = helloText.toByteArray(Charsets.UTF_8)
             val payload = ByteArray(1 + nameBytes.size)
             payload[0] = PACKET_HELLO

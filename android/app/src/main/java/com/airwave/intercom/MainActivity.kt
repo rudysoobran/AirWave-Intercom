@@ -35,6 +35,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -58,11 +60,16 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -171,7 +178,12 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
         onDispose { engine.stopTransmit() }
     }
 
+    val phoneId by engine.phoneId.collectAsState()
+    val deviceName by engine.deviceName.collectAsState()
     val peers by engine.peers.collectAsState()
+    val onlinePeers by engine.onlinePeers.collectAsState()
+    val partyNotice by engine.partyNotice.collectAsState()
+    val currentChannel by engine.currentChannel.collectAsState()
     val isTransmitting by engine.isTransmitting.collectAsState()
     val isDuplexLive by engine.isDuplexLive.collectAsState()
     val isSpeakerphone by engine.isSpeakerphone.collectAsState()
@@ -182,9 +194,16 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
     val networkStatus by engine.networkStatus.collectAsState()
     val localIp by engine.localIp.collectAsState()
 
+    var addPartyIdInput by remember { mutableStateOf("") }
+    val addableOnlinePeers = remember(onlinePeers, currentChannel, peers) {
+        val inRoomNames = peers.map { it.name }.toSet()
+        onlinePeers.filter { it.channel != currentChannel && !inRoomNames.contains(it.name) }
+    }
+
     val pageBg = if (isDark) Color(0xFF060911) else Color(0xFFF4F6F9)
     val cardBg = if (isDark) Color(0xFF0F1522) else Color(0xFFFFFFFF)
     val cardBorder = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+    val inputBg = if (isDark) Color(0xFF161E2E) else Color(0xFFF8FAFC)
     val obsidianBg = Color(0xFF0B0F17)
     val emerald = Color(0xFF10B981)
     val orange = Color(0xFFEA580C)
@@ -198,17 +217,17 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
             .background(pageBg)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Samsung S20 One UI-style Top Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(cardBg)
-                .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -217,16 +236,16 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                AirWaveLogoMark(modifier = Modifier.size(34.dp))
+                AirWaveLogoMark(modifier = Modifier.size(32.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "AirWave",
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = textPrimary
                     )
                     Text(
-                        text = "${engine.deviceName} · $localIp",
+                        text = "ID $phoneId · $deviceName · $localIp",
                         fontSize = 11.sp,
                         color = textSecondary,
                         maxLines = 1,
@@ -352,15 +371,232 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
             }
         }
 
+        // 2-Digit Phone ID + Name Box + Online Add Party Strip
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(cardBg)
+                .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 2-Digit Phone ID Input
+                Column(modifier = Modifier.width(58.dp)) {
+                    Text(
+                        text = "ID",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(inputBg)
+                            .border(1.dp, cardBorder, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicTextField(
+                            value = phoneId,
+                            onValueChange = { engine.updatePhoneId(it) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            cursorBrush = SolidColor(orange),
+                            textStyle = TextStyle(
+                                color = textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                textAlign = TextAlign.Center
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+                }
+
+                // Name Input
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Name",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(inputBg)
+                            .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        BasicTextField(
+                            value = deviceName,
+                            onValueChange = { engine.updateDeviceName(it) },
+                            singleLine = true,
+                            cursorBrush = SolidColor(orange),
+                            textStyle = TextStyle(
+                                color = textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // Add Party 2-Digit ID Input + Button
+                Column(modifier = Modifier.width(62.dp)) {
+                    Text(
+                        text = "Add ID",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(inputBg)
+                            .border(1.dp, cardBorder, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicTextField(
+                            value = addPartyIdInput,
+                            onValueChange = { next ->
+                                addPartyIdInput = next.filter { it.isDigit() }.take(2)
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            cursorBrush = SolidColor(orange),
+                            textStyle = TextStyle(
+                                color = textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                textAlign = TextAlign.Center
+                            ),
+                            decorationBox = { inner ->
+                                if (addPartyIdInput.isEmpty()) {
+                                    Text(
+                                        text = "00",
+                                        fontSize = 13.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = textSecondary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                inner()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(text = "", fontSize = 10.sp)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (addPartyIdInput.isNotEmpty()) orange else segmentBg)
+                            .clickable(enabled = addPartyIdInput.isNotEmpty()) {
+                                engine.addPartyByPhoneId(addPartyIdInput)
+                                addPartyIdInput = ""
+                            }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Add",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (addPartyIdInput.isNotEmpty()) Color.White else textSecondary
+                        )
+                    }
+                }
+            }
+
+            if (addableOnlinePeers.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(addableOnlinePeers, key = { it.id }) { onlinePeer ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isDark) Color(0xFF1E293B) else Color(0xFFFFF7ED))
+                                .border(1.dp, orange.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                .clickable { engine.addPartyByPhoneId(onlinePeer.phoneId) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "+ ${onlinePeer.phoneId} · ${onlinePeer.name}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDark) Color(0xFFFED7AA) else Color(0xFF9A3412)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (partyNotice != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = partyNotice.orEmpty(),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "OK",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = orange,
+                        modifier = Modifier
+                            .clickable { engine.dismissPartyNotice() }
+                            .padding(start = 8.dp)
+                    )
+                }
+            }
+        }
+
         // Auto-connected Internet + Wi-Fi peer strip
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(cardBg)
-                .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -391,20 +627,25 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
 
             if (peers.isEmpty()) {
                 Text(
-                    text = "Listening in background for pages & voice over Internet and Wi-Fi.",
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    text = "Share ID $phoneId or add an online 2-digit ID above to link phones.",
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
                     color = textSecondary
                 )
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(peers, key = { it.id }) { peer ->
+                        val peerLabel = if (peer.phoneId.isNotBlank()) {
+                            "${peer.phoneId} · ${peer.name} · ${peer.source}"
+                        } else {
+                            "${peer.name} · ${peer.source}"
+                        }
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (isDark) Color(0xFF161E2E) else Color(0xFFF8FAFC))
                                 .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -415,7 +656,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                                     .background(emerald)
                             )
                             Text(
-                                text = "${peer.name} · ${peer.source}",
+                                text = peerLabel,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = textPrimary

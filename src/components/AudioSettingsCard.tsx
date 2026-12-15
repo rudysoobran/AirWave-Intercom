@@ -3,6 +3,8 @@ import {Moon, Sun, Volume2} from 'lucide-react';
 import type {AudioSettings} from '../hooks/useWifiIntercom';
 
 interface AudioSettingsCardProps {
+  phoneId: string;
+  onPhoneIdChange: (id: string) => void;
   deviceName: string;
   onDeviceNameChange: (name: string) => void;
   audioSettings: AudioSettings;
@@ -14,6 +16,8 @@ interface AudioSettingsCardProps {
 }
 
 export const AudioSettingsCard: React.FC<AudioSettingsCardProps> = ({
+  phoneId,
+  onPhoneIdChange,
   deviceName,
   onDeviceNameChange,
   audioSettings,
@@ -41,22 +45,42 @@ export const AudioSettingsCard: React.FC<AudioSettingsCardProps> = ({
       </div>
 
       <div className="mt-4 space-y-4">
-        <div>
-          <label
-            htmlFor="device-name-input"
-            className="block text-xs font-medium text-slate-600 dark:text-slate-400"
-          >
-            This Phone Name
-          </label>
-          <input
-            id="device-name-input"
-            type="text"
-            value={deviceName}
-            maxLength={28}
-            onChange={(e) => onDeviceNameChange(e.target.value)}
-            placeholder="e.g. Pixel 8"
-            className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm font-medium text-slate-900 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-          />
+        <div className="grid grid-cols-12 gap-2.5">
+          <div className="col-span-4">
+            <label
+              htmlFor="settings-phone-id-input"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+            >
+              2-Digit ID
+            </label>
+            <input
+              id="settings-phone-id-input"
+              type="text"
+              inputMode="numeric"
+              value={phoneId}
+              maxLength={2}
+              onChange={(e) => onPhoneIdChange(e.target.value)}
+              placeholder="42"
+              className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-center font-mono text-sm font-bold tabular-nums text-slate-900 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+          <div className="col-span-8">
+            <label
+              htmlFor="device-name-input"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+            >
+              Phone Name
+            </label>
+            <input
+              id="device-name-input"
+              type="text"
+              value={deviceName}
+              maxLength={28}
+              onChange={(e) => onDeviceNameChange(e.target.value)}
+              placeholder="e.g. Samsung-42"
+              className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm font-medium text-slate-900 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
         </div>
 
         <div>
