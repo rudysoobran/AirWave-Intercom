@@ -3,6 +3,7 @@ package com.airwave.intercom
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -76,26 +78,55 @@ private const val GITHUB_DIRECT_APK_URL =
 
 class MainActivity : ComponentActivity() {
 
-    private lateinit var audioEngine: WifiAudioEngine
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         enableEdgeToEdge()
-        audioEngine = WifiAudioEngine(applicationContext)
+
+        ContextCompat.startForegroundService(
+            applicationContext,
+            Intent(applicationContext, IntercomService::class.java)
+        )
 
         setContent {
             val darkTheme = isSystemInDarkTheme()
+            val activeEngine by IntercomService.engineFlow.collectAsState()
             MaterialTheme(
                 colorScheme = if (darkTheme) darkColorScheme() else lightColorScheme()
             ) {
-                AirWaveIntercomScreen(engine = audioEngine, isDark = darkTheme)
+                val engine = activeEngine
+                if (engine != null) {
+                    AirWaveIntercomScreen(engine = engine, isDark = darkTheme)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(if (darkTheme) Color(0xFF060911) else Color(0xFFF4F6F9)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Starting AirWave Intercom...",
+                            color = if (darkTheme) Color.White else Color(0xFF0F172A),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        audioEngine.release()
+    override fun onResume() {
+        super.onResume()
+        IntercomService.isUiVisible = true
+    }
+
+    override fun onPause() {
+        super.onPause()
+        IntercomService.isUiVisible = false
     }
 }
 
@@ -110,16 +141,29 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
     }
     var showQrModal by remember { mutableStateOf(false) }
 
-    val micLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasMicPermission = granted
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.containsKey(Manifest.permission.RECORD_AUDIO)) {
+            hasMicPermission = results[Manifest.permission.RECORD_AUDIO] == true
+        }
     }
 
     LaunchedEffect(Unit) {
-        engine.start()
-        if (!hasMicPermission) {
-            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        val toRequest = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            toRequest.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (toRequest.isNotEmpty()) {
+            permissionsLauncher.launch(toRequest.toTypedArray())
         }
     }
 
@@ -134,7 +178,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
     val txLevel by engine.txLevel.collectAsState()
     val rxLevel by engine.rxLevel.collectAsState()
     val activeTalker by engine.activeTalker.collectAsState()
-    val lastRingFrom by engine.lastRingFrom.collectAsState()
+    val lastPageFrom by engine.lastPageFrom.collectAsState()
     val networkStatus by engine.networkStatus.collectAsState()
     val localIp by engine.localIp.collectAsState()
 
@@ -256,7 +300,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Allow microphone to talk over Wi-Fi",
+                    text = "Allow microphone to talk over Internet & Wi-Fi",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color(0xFF92400E),
@@ -264,7 +308,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
-                    onClick = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                    onClick = { permissionsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
                     shape = RoundedCornerShape(10.dp)
                 ) {
@@ -273,34 +317,42 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
             }
         }
 
-        // Incoming ring banner
-        if (lastRingFrom != null) {
+        // Urgent Incoming Page Banner
+        if (lastPageFrom != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFFECFDF5))
-                    .border(1.dp, Color(0xFF6EE7B7), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .background(Color(0xFFFFF7ED))
+                    .border(1.5.dp, orange, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "Incoming ring from $lastRingFrom",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF065F46)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(emerald)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Incoming Page from $lastPageFrom",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF9A3412)
+                    )
+                    Text(
+                        text = "Hold Talk to answer",
+                        fontSize = 11.sp,
+                        color = Color(0xFFC2410C)
+                    )
+                }
+                Button(
+                    onClick = { engine.dismissPage() },
+                    colors = ButtonDefaults.buttonColors(containerColor = orange),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Dismiss", fontSize = 11.sp, color = Color.White)
+                }
             }
         }
 
-        // Auto-connected Wi-Fi peer strip
+        // Auto-connected Internet + Wi-Fi peer strip
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -339,7 +391,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
 
             if (peers.isEmpty()) {
                 Text(
-                    text = "Open AirWave on another phone on the same Wi-Fi — phones auto-connect without a code.",
+                    text = "Listening in background for pages & voice over Internet and Wi-Fi.",
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     color = textSecondary
@@ -363,7 +415,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                                     .background(emerald)
                             )
                             Text(
-                                text = peer.name,
+                                text = "${peer.name} · ${peer.source}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = textPrimary
@@ -394,9 +446,9 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                 Text(
                     text = when {
                         isTransmitting -> "TRANSMITTING LIVE"
-                        isReceiving -> "RECEIVING: ${activeTalker ?: "NEARBY PHONE"}"
+                        isReceiving -> "RECEIVING: ${activeTalker ?: "REMOTE PHONE"}"
                         peers.isNotEmpty() -> "LINKED · READY TO TALK"
-                        else -> "LISTENING FOR WI-FI PHONES"
+                        else -> "BACKGROUND PAGER READY"
                     },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -408,7 +460,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                     }
                 )
                 Text(
-                    text = "UDP 16kHz",
+                    text = "Net + Wi-Fi",
                     fontSize = 11.sp,
                     color = Color(0xFF64748B)
                 )
@@ -420,7 +472,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                 isReceiving = isReceiving,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
             )
         }
 
@@ -446,7 +498,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                 isDark = isDark,
                 onClick = {
                     if (!hasMicPermission) {
-                        micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        permissionsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
                     } else {
                         engine.setDuplexLive(true)
                     }
@@ -455,7 +507,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
             )
         }
 
-        // Primary Tactile Talk Pad (ergonomic thumb target on Samsung Galaxy S20)
+        // Primary Thumb Zone: HOLD TO TALK (3/4 width) + PAGER BUTTON (1/4 width)
         val padColor by animateColorAsState(
             targetValue = when {
                 isTransmitting -> orange
@@ -465,66 +517,92 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
             label = "talkPadColor"
         )
 
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(26.dp))
-                .background(padColor)
-                .border(
-                    width = 1.5.dp,
-                    color = when {
-                        isTransmitting -> Color(0xFFFDBA74)
-                        isDuplexLive -> Color(0xFF6EE7B7)
-                        else -> Color(0xFF334155)
-                    },
-                    shape = RoundedCornerShape(26.dp)
-                )
-                .pointerInput(isDuplexLive, hasMicPermission) {
-                    detectTapGestures(
-                        onPress = {
-                            if (!hasMicPermission) {
-                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            } else if (isDuplexLive) {
-                                engine.setDuplexLive(false)
-                            } else {
-                                engine.startTransmit()
-                                try {
-                                    awaitRelease()
-                                } finally {
-                                    engine.stopTransmit()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(3f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(padColor)
+                    .border(
+                        width = 1.5.dp,
+                        color = when {
+                            isTransmitting -> Color(0xFFFDBA74)
+                            isDuplexLive -> Color(0xFF6EE7B7)
+                            else -> Color(0xFF334155)
+                        },
+                        shape = RoundedCornerShape(26.dp)
+                    )
+                    .pointerInput(isDuplexLive, hasMicPermission) {
+                        detectTapGestures(
+                            onPress = {
+                                if (!hasMicPermission) {
+                                    permissionsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                } else if (isDuplexLive) {
+                                    engine.setDuplexLive(false)
+                                } else {
+                                    engine.startTransmit()
+                                    try {
+                                        awaitRelease()
+                                    } finally {
+                                        engine.stopTransmit()
+                                    }
                                 }
                             }
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                        )
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                MicGlyph(active = isTransmitting, modifier = Modifier.size(40.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MicGlyph(active = isTransmitting, modifier = Modifier.size(38.dp))
+                    Text(
+                        text = when {
+                            !hasMicPermission -> "ENABLE MIC"
+                            isDuplexLive -> "LIVE CALL · TAP END"
+                            isTransmitting -> "TALKING..."
+                            else -> "HOLD TO TALK"
+                        },
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = if (isDuplexLive) "Two-way active" else "Press & hold thumb",
+                        fontSize = 12.sp,
+                        color = Color(0xFFE2E8F0)
+                    )
+                }
+            }
+
+            // Dedicated Pager Button
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(if (isDark) Color(0xFF431407) else Color(0xFFFFF7ED))
+                    .border(1.5.dp, orange, RoundedCornerShape(26.dp))
+                    .clickable { engine.pagePeers() }
+                    .padding(horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                PagerBellGlyph(modifier = Modifier.size(30.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = when {
-                        !hasMicPermission -> "TAP TO ENABLE MIC"
-                        isDuplexLive -> "LIVE CALL ACTIVE · TAP TO END"
-                        isTransmitting -> "TALKING NOW..."
-                        else -> "HOLD TO TALK"
-                    },
-                    fontSize = 18.sp,
+                    text = "PAGE",
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp,
-                    color = Color.White
-                )
-                Text(
-                    text = if (isDuplexLive) {
-                        "Hands-free duplex audio on Wi-Fi"
-                    } else {
-                        "Press & hold thumb anywhere on pad"
-                    },
-                    fontSize = 12.sp,
-                    color = Color(0xFFE2E8F0)
+                    color = if (isDark) Color(0xFFFED7AA) else Color(0xFF9A3412)
                 )
             }
         }
@@ -537,13 +615,13 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
                 .background(cardBg)
                 .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
                 .clickable { showQrModal = true }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(50.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.White)
                     .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
@@ -592,22 +670,22 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             OutlinedButton(
-                onClick = { engine.ringPeers() },
+                onClick = { engine.pagePeers() },
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp),
+                    .height(44.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Ring Nearby", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
+                Text("Page Phones", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
             }
             OutlinedButton(
                 onClick = { engine.refreshDiscovery() },
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp),
+                    .height(44.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Scan Wi-Fi", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
+                Text("Reconnect", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
             }
         }
     }
@@ -855,6 +933,50 @@ private fun MicGlyph(active: Boolean, modifier: Modifier = Modifier) {
             end = Offset(w * 0.66f, h * 0.88f),
             strokeWidth = w * 0.08f,
             cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun PagerBellGlyph(modifier: Modifier = Modifier) {
+    val tint = Color(0xFFEA580C)
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        drawArc(
+            color = tint,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.22f, h * 0.18f),
+            size = Size(w * 0.56f, h * 0.56f),
+            style = Stroke(width = w * 0.10f, cap = StrokeCap.Round)
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.22f, h * 0.46f),
+            end = Offset(w * 0.16f, h * 0.72f),
+            strokeWidth = w * 0.10f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.78f, h * 0.46f),
+            end = Offset(w * 0.84f, h * 0.72f),
+            strokeWidth = w * 0.10f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.14f, h * 0.72f),
+            end = Offset(w * 0.86f, h * 0.72f),
+            strokeWidth = w * 0.10f,
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.09f,
+            center = Offset(w * 0.50f, h * 0.86f)
         )
     }
 }

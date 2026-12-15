@@ -22,6 +22,7 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Base64
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -42,6 +49,7 @@ import java.net.NetworkInterface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -50,7 +58,8 @@ data class WifiPeer(
     val name: String,
     val address: InetAddress,
     val port: Int,
-    val lastSeenMs: Long
+    val lastSeenMs: Long,
+    val source: String = "Wi-Fi"
 )
 
 class WifiAudioEngine(private val context: Context) {
@@ -63,10 +72,13 @@ class WifiAudioEngine(private val context: Context) {
         private const val FRAME_BYTES = FRAME_SAMPLES * 2 // 16-bit PCM
 
         private const val PACKET_AUDIO: Byte = 0x01
-        private const val PACKET_RING: Byte = 0x02
+        private const val PACKET_PAGE: Byte = 0x02
         private const val PACKET_HELLO: Byte = 0x03
 
         private const val PEER_TIMEOUT_MS = 12000L
+        private const val INTERNET_CHANNEL = "AIRWAVE-NET"
+        private const val DEFAULT_WS_URL =
+            "wss://ais-pre-ge77kjehvkgrzapzp43khd-610505957912.us-east1.run.app/ws"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -75,14 +87,28 @@ class WifiAudioEngine(private val context: Context) {
     private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
+    private val httpClient = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .build()
+
     val deviceName: String = Build.MODEL.orEmpty().ifBlank { "Android" }.take(22)
     private val instanceId: String = "${deviceName.replace(" ", "-")}-${(System.currentTimeMillis() % 10000)}"
 
     @Volatile
     private var cachedLocalIps: Set<String> = emptySet()
-    private val discoveredPeers = ConcurrentHashMap<String, WifiPeer>()
+    private val udpPeers = ConcurrentHashMap<String, WifiPeer>()
+    private val internetPeers = ConcurrentHashMap<String, WifiPeer>()
+    private val localWsIds = ConcurrentHashMap.newKeySet<String>()
+
     private var multicastLock: WifiManager.MulticastLock? = null
     private var socket: DatagramSocket? = null
+    private var webSocket: WebSocket? = null
+    @Volatile
+    private var internetConnected = false
+    @Volatile
+    private var selfWsId: String = ""
+
     private var audioTrack: AudioTrack? = null
     private var audioRecord: AudioRecord? = null
     private var echoCanceler: AcousticEchoCanceler? = null
@@ -94,6 +120,9 @@ class WifiAudioEngine(private val context: Context) {
     private var rxJob: Job? = null
     private var txJob: Job? = null
     private var beaconJob: Job? = null
+    private var wsReconnectJob: Job? = null
+
+    var onIncomingPage: ((String) -> Unit)? = null
 
     private val _peers = MutableStateFlow<List<WifiPeer>>(emptyList())
     val peers: StateFlow<List<WifiPeer>> = _peers.asStateFlow()
@@ -116,10 +145,10 @@ class WifiAudioEngine(private val context: Context) {
     private val _activeTalker = MutableStateFlow<String?>(null)
     val activeTalker: StateFlow<String?> = _activeTalker.asStateFlow()
 
-    private val _lastRingFrom = MutableStateFlow<String?>(null)
-    val lastRingFrom: StateFlow<String?> = _lastRingFrom.asStateFlow()
+    private val _lastPageFrom = MutableStateFlow<String?>(null)
+    val lastPageFrom: StateFlow<String?> = _lastPageFrom.asStateFlow()
 
-    private val _networkStatus = MutableStateFlow("Scanning Wi-Fi...")
+    private val _networkStatus = MutableStateFlow("Connecting Internet & Wi-Fi...")
     val networkStatus: StateFlow<String> = _networkStatus.asStateFlow()
 
     private val _localIp = MutableStateFlow("...")
@@ -127,6 +156,7 @@ class WifiAudioEngine(private val context: Context) {
 
     private var started = false
     private var lastRxAudioMs = 0L
+    private var lastPageAlertMs = 0L
 
     fun start() {
         if (started) return
@@ -140,6 +170,7 @@ class WifiAudioEngine(private val context: Context) {
         startBeaconLoop()
         registerNsdService()
         startNsdDiscovery()
+        connectInternetSocket()
     }
 
     fun refreshDiscovery() {
@@ -148,10 +179,18 @@ class WifiAudioEngine(private val context: Context) {
         registerNsdService()
         startNsdDiscovery()
         sendHelloBroadcast()
+        if (!internetConnected) {
+            connectInternetSocket()
+        }
+    }
+
+    fun dismissPage() {
+        _lastPageFrom.value = null
     }
 
     fun setDuplexLive(live: Boolean) {
         _isDuplexLive.value = live
+        sendWsPeerUpdate(mode = if (live) "duplex" else "ptt", isTalking = false, isMuted = !live)
         if (live) {
             startTransmit()
         } else {
@@ -173,6 +212,7 @@ class WifiAudioEngine(private val context: Context) {
         }
 
         _isTransmitting.value = true
+        sendWsPeerUpdate(isTalking = true)
         txJob?.cancel()
         txJob = scope.launch {
             val minBuffer = AudioRecord.getMinBufferSize(
@@ -214,7 +254,8 @@ class WifiAudioEngine(private val context: Context) {
                     if (read > 0) {
                         _txLevel.value = computePcmLevel(readBuffer, read)
                         System.arraycopy(readBuffer, 0, packetBuffer, 1, read)
-                        sendToPeers(packetBuffer, read + 1)
+                        sendToUdpPeers(packetBuffer, read + 1)
+                        sendPcmOverInternet(readBuffer, read)
                     }
                 }
             } catch (_: Throwable) {
@@ -235,15 +276,23 @@ class WifiAudioEngine(private val context: Context) {
         _txLevel.value = 0f
         txJob?.cancel()
         txJob = null
+        sendWsPeerUpdate(isTalking = false)
     }
 
-    fun ringPeers() {
+    fun pagePeers() {
         scope.launch {
             val nameBytes = deviceName.toByteArray(Charsets.UTF_8)
             val payload = ByteArray(1 + nameBytes.size)
-            payload[0] = PACKET_RING
+            payload[0] = PACKET_PAGE
             System.arraycopy(nameBytes, 0, payload, 1, nameBytes.size)
-            sendToPeers(payload, payload.size)
+            sendToUdpPeers(payload, payload.size)
+
+            val wsPayload = JSONObject().apply {
+                put("type", "channel:nudge")
+                put("text", "Pager Alert")
+                put("kind", "page")
+            }
+            webSocket?.send(wsPayload.toString())
         }
     }
 
@@ -252,7 +301,11 @@ class WifiAudioEngine(private val context: Context) {
         stopTransmit()
         rxJob?.cancel()
         beaconJob?.cancel()
+        wsReconnectJob?.cancel()
         stopNsd()
+        runCatching { webSocket?.close(1000, "Service stopped") }
+        webSocket = null
+        internetConnected = false
         runCatching { socket?.close() }
         socket = null
         runCatching {
@@ -267,6 +320,187 @@ class WifiAudioEngine(private val context: Context) {
         }
         multicastLock = null
         scope.cancel()
+    }
+
+    private fun connectInternetSocket() {
+        if (!started) return
+        wsReconnectJob?.cancel()
+        runCatching { webSocket?.cancel() }
+
+        val request = Request.Builder().url(DEFAULT_WS_URL).build()
+        webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                internetConnected = true
+                val joinMsg = JSONObject().apply {
+                    put("type", "channel:join")
+                    put("channel", INTERNET_CHANNEL)
+                    put("name", deviceName)
+                    put("isPublic", true)
+                    put("mode", if (_isDuplexLive.value) "duplex" else "ptt")
+                }
+                ws.send(joinMsg.toString())
+                updateNetworkSummary()
+            }
+
+            override fun onMessage(ws: WebSocket, text: String) {
+                handleWsMessage(text)
+            }
+
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                internetConnected = false
+                internetPeers.clear()
+                publishPeers()
+                updateNetworkSummary()
+                scheduleInternetReconnect()
+            }
+
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                internetConnected = false
+                internetPeers.clear()
+                publishPeers()
+                updateNetworkSummary()
+                scheduleInternetReconnect()
+            }
+        })
+    }
+
+    private fun scheduleInternetReconnect() {
+        if (!started) return
+        wsReconnectJob?.cancel()
+        wsReconnectJob = scope.launch {
+            delay(3200)
+            if (started && !internetConnected) {
+                connectInternetSocket()
+            }
+        }
+    }
+
+    private fun handleWsMessage(raw: String) {
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        when (json.optString("type")) {
+            "session:init" -> {
+                selfWsId = json.optString("peerId")
+            }
+
+            "channel:joined" -> {
+                internetPeers.clear()
+                val arr = json.optJSONArray("peers")
+                if (arr != null) {
+                    val now = System.currentTimeMillis()
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optJSONObject(i) ?: continue
+                        val pid = p.optString("id")
+                        if (pid.isBlank()) continue
+                        internetPeers["net-$pid"] = WifiPeer(
+                            id = "net-$pid",
+                            name = p.optString("name", "Phone"),
+                            address = InetAddress.getLoopbackAddress(),
+                            port = 0,
+                            lastSeenMs = now,
+                            source = "Internet"
+                        )
+                    }
+                }
+                publishPeers()
+                updateNetworkSummary()
+            }
+
+            "peer:joined" -> {
+                val p = json.optJSONObject("peer") ?: return
+                val pid = p.optString("id")
+                if (pid.isBlank()) return
+                internetPeers["net-$pid"] = WifiPeer(
+                    id = "net-$pid",
+                    name = p.optString("name", "Phone"),
+                    address = InetAddress.getLoopbackAddress(),
+                    port = 0,
+                    lastSeenMs = System.currentTimeMillis(),
+                    source = "Internet"
+                )
+                publishPeers()
+                updateNetworkSummary()
+            }
+
+            "peer:updated" -> {
+                val p = json.optJSONObject("peer") ?: return
+                val pid = p.optString("id")
+                if (pid.isBlank()) return
+                val existing = internetPeers["net-$pid"] ?: return
+                internetPeers["net-$pid"] = existing.copy(
+                    name = p.optString("name", existing.name),
+                    lastSeenMs = System.currentTimeMillis()
+                )
+                publishPeers()
+            }
+
+            "peer:left" -> {
+                val pid = json.optString("peerId")
+                if (pid.isNotBlank()) {
+                    internetPeers.remove("net-$pid")
+                    publishPeers()
+                    updateNetworkSummary()
+                }
+            }
+
+            "audio:frame" -> {
+                val fromId = json.optString("fromPeerId")
+                if (fromId == selfWsId || localWsIds.contains(fromId)) return
+                val b64 = json.optString("data")
+                if (b64.isBlank()) return
+                val pcm = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+                if (pcm.isNotEmpty()) {
+                    audioTrack?.write(pcm, 0, pcm.size)
+                    _rxLevel.value = computePcmLevel(pcm, pcm.size)
+                    lastRxAudioMs = System.currentTimeMillis()
+                    _activeTalker.value = json.optString("fromName", "Internet Phone")
+                }
+            }
+
+            "channel:nudge" -> {
+                val fromId = json.optString("fromPeerId")
+                if (fromId == selfWsId) return
+                val kind = json.optString("kind")
+                if (kind == "page" || kind == "alert") {
+                    val senderName = json.optString("fromName", "Remote Phone")
+                    handleIncomingPage(senderName)
+                }
+            }
+        }
+    }
+
+    private fun sendWsPeerUpdate(
+        mode: String? = null,
+        isTalking: Boolean? = null,
+        isMuted: Boolean? = null
+    ) {
+        if (!internetConnected) return
+        val json = JSONObject().apply {
+            put("type", "peer:update")
+            if (mode != null) put("mode", mode)
+            if (isTalking != null) put("isTalking", isTalking)
+            if (isMuted != null) put("isMuted", isMuted)
+        }
+        webSocket?.send(json.toString())
+    }
+
+    private fun sendPcmOverInternet(pcmBytes: ByteArray, length: Int) {
+        if (!internetConnected || internetPeers.isEmpty()) return
+        val encoded = Base64.encodeToString(pcmBytes, 0, length, Base64.NO_WRAP)
+        val payload = JSONObject().apply {
+            put("type", "audio:frame")
+            put("data", encoded)
+        }
+        webSocket?.send(payload.toString())
+    }
+
+    private fun handleIncomingPage(senderName: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastPageAlertMs < 1500L) return
+        lastPageAlertMs = now
+        _lastPageFrom.value = senderName
+        playPagerChime()
+        vibratePager()
+        onIncomingPage?.invoke(senderName)
     }
 
     private fun acquireMulticastLock() {
@@ -371,43 +605,44 @@ class WifiAudioEngine(private val context: Context) {
                             audioTrack?.write(buffer, 1, pcmLen)
                             _rxLevel.value = computePcmLevel(buffer, pcmLen, offset = 1)
                             lastRxAudioMs = System.currentTimeMillis()
-                            val peer = discoveredPeers.values.firstOrNull {
+                            val peer = udpPeers.values.firstOrNull {
                                 it.address.hostAddress == senderAddress.hostAddress
                             }
                             _activeTalker.value = peer?.name ?: senderAddress.hostAddress
                         }
                     }
 
-                    PACKET_RING -> {
+                    PACKET_PAGE -> {
                         val senderName = if (packet.length > 1) {
                             String(buffer, 1, packet.length - 1, Charsets.UTF_8)
                         } else {
                             senderAddress.hostAddress ?: "Nearby Phone"
                         }
-                        _lastRingFrom.value = senderName
-                        playRingChime()
-                        vibrateAlert()
-                        launch {
-                            delay(3500)
-                            if (_lastRingFrom.value == senderName) {
-                                _lastRingFrom.value = null
-                            }
-                        }
+                        handleIncomingPage(senderName)
                     }
 
                     PACKET_HELLO -> {
-                        val peerName = if (packet.length > 1) {
+                        val rawHello = if (packet.length > 1) {
                             String(buffer, 1, packet.length - 1, Charsets.UTF_8)
                         } else {
+                            ""
+                        }
+                        val parts = rawHello.split("\n", limit = 2)
+                        val peerName = parts.getOrNull(0).orEmpty().ifBlank {
                             "Phone (${senderAddress.hostAddress})"
                         }
+                        val peerWsId = parts.getOrNull(1).orEmpty()
+                        if (peerWsId.isNotBlank()) {
+                            localWsIds.add(peerWsId)
+                        }
                         val key = senderAddress.hostAddress ?: continue
-                        discoveredPeers[key] = WifiPeer(
+                        udpPeers[key] = WifiPeer(
                             id = key,
                             name = peerName,
                             address = senderAddress,
                             port = AUDIO_PORT,
-                            lastSeenMs = System.currentTimeMillis()
+                            lastSeenMs = System.currentTimeMillis(),
+                            source = "Wi-Fi"
                         )
                         publishPeers()
                     }
@@ -424,15 +659,13 @@ class WifiAudioEngine(private val context: Context) {
                 sendHelloBroadcast()
                 val now = System.currentTimeMillis()
 
-                // Decay RX level when remote talker stops
                 if (now - lastRxAudioMs > 280L) {
                     _rxLevel.value = 0f
                     _activeTalker.value = null
                 }
 
-                // Prune stale peers that left Wi-Fi
                 var changed = false
-                val iterator = discoveredPeers.entries.iterator()
+                val iterator = udpPeers.entries.iterator()
                 while (iterator.hasNext()) {
                     val entry = iterator.next()
                     if (now - entry.value.lastSeenMs > PEER_TIMEOUT_MS) {
@@ -451,7 +684,8 @@ class WifiAudioEngine(private val context: Context) {
     private fun sendHelloBroadcast() {
         val udpSocket = socket ?: return
         runCatching {
-            val nameBytes = deviceName.toByteArray(Charsets.UTF_8)
+            val helloText = if (selfWsId.isNotBlank()) "$deviceName\n$selfWsId" else deviceName
+            val nameBytes = helloText.toByteArray(Charsets.UTF_8)
             val payload = ByteArray(1 + nameBytes.size)
             payload[0] = PACKET_HELLO
             System.arraycopy(nameBytes, 0, payload, 1, nameBytes.size)
@@ -459,17 +693,16 @@ class WifiAudioEngine(private val context: Context) {
             val broadcastAddress = getBroadcastAddress() ?: InetAddress.getByName("255.255.255.255")
             udpSocket.send(DatagramPacket(payload, payload.size, broadcastAddress, AUDIO_PORT))
 
-            discoveredPeers.values.forEach { peer ->
+            udpPeers.values.forEach { peer ->
                 udpSocket.send(DatagramPacket(payload, payload.size, peer.address, peer.port))
             }
         }
     }
 
-    private fun sendToPeers(data: ByteArray, length: Int) {
+    private fun sendToUdpPeers(data: ByteArray, length: Int) {
         val udpSocket = socket ?: return
-        val peersSnapshot = discoveredPeers.values.toList()
+        val peersSnapshot = udpPeers.values.toList()
         if (peersSnapshot.isEmpty()) {
-            // Still send subnet broadcast in case a peer hasn't completed discovery yet
             runCatching {
                 val broadcast = getBroadcastAddress() ?: return
                 udpSocket.send(DatagramPacket(data, length, broadcast, AUDIO_PORT))
@@ -516,7 +749,7 @@ class WifiAudioEngine(private val context: Context) {
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 val lostName = serviceInfo.serviceName.substringBeforeLast("-")
-                discoveredPeers.entries.removeIf { it.value.name == lostName }
+                udpPeers.entries.removeIf { it.value.name == lostName }
                 publishPeers()
             }
         }
@@ -534,14 +767,15 @@ class WifiAudioEngine(private val context: Context) {
                 override fun onServiceResolved(info: NsdServiceInfo) {
                     val host = info.host ?: return
                     val key = host.hostAddress ?: return
-                    if (getLocalIpv4Addresses().contains(key)) return
+                    if (cachedLocalIps.contains(key)) return
                     val cleanName = info.serviceName.substringBeforeLast("-")
-                    discoveredPeers[key] = WifiPeer(
+                    udpPeers[key] = WifiPeer(
                         id = key,
                         name = cleanName.ifBlank { key },
                         address = host,
                         port = if (info.port > 0) info.port else AUDIO_PORT,
-                        lastSeenMs = System.currentTimeMillis()
+                        lastSeenMs = System.currentTimeMillis(),
+                        source = "Wi-Fi"
                     )
                     publishPeers()
                 }
@@ -561,19 +795,23 @@ class WifiAudioEngine(private val context: Context) {
     }
 
     private fun publishPeers() {
-        _peers.value = discoveredPeers.values.sortedBy { it.name }
+        val merged = (udpPeers.values + internetPeers.values).sortedBy { it.name }
+        _peers.value = merged
     }
 
     private fun updateNetworkSummary() {
         val ips = getLocalIpv4Addresses()
         cachedLocalIps = ips
         val ip = ips.firstOrNull()
-        _localIp.value = ip ?: "No IP"
+        _localIp.value = ip ?: (if (internetConnected) "Mobile/Net" else "Offline")
         val onWifi = isWifiConnected()
+        val hasPeers = udpPeers.isNotEmpty() || internetPeers.isNotEmpty()
         _networkStatus.value = when {
-            !onWifi -> "Connect to Wi-Fi"
-            discoveredPeers.isNotEmpty() -> "Auto-linked on Wi-Fi"
-            else -> "Ready on Wi-Fi ($ip)"
+            internetConnected && hasPeers -> "Internet + Wi-Fi Linked"
+            internetConnected -> "Internet + Wi-Fi Ready"
+            onWifi && hasPeers -> "Linked on Local Wi-Fi"
+            onWifi -> "Local Wi-Fi Ready ($ip)"
+            else -> "Connecting Internet / Wi-Fi..."
         }
     }
 
@@ -629,19 +867,19 @@ class WifiAudioEngine(private val context: Context) {
         return min(1f, (rms * 4.5).toFloat())
     }
 
-    private fun playRingChime() {
+    private fun playPagerChime() {
         runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 320)
+            val tone = ToneGenerator(AudioManager.STREAM_ALARM, 90)
+            tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 650)
             scope.launch {
-                delay(450)
+                delay(750)
                 runCatching { tone.release() }
             }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun vibrateAlert() {
+    private fun vibratePager() {
         runCatching {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -649,7 +887,9 @@ class WifiAudioEngine(private val context: Context) {
             } else {
                 context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             } ?: return
-            vibrator.vibrate(VibrationEffect.createOneShot(180, VibrationEffect.DEFAULT_AMPLITUDE))
+            vibrator.vibrate(
+                VibrationEffect.createWaveform(longArrayOf(0, 220, 100, 220, 100, 320), -1)
+            )
         }
     }
 }

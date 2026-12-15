@@ -82,6 +82,28 @@ export function playCallPing(enabled: boolean) {
   });
 }
 
+export function playPagerAlert() {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const tones = [987.77, 1318.51, 987.77, 1318.51, 1567.98];
+  tones.forEach((freq, idx) => {
+    const start = now + idx * 0.13;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, start);
+    gain.gain.setValueAtTime(0.001, start);
+    gain.gain.linearRampToValueAtTime(0.16, start + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.11);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.12);
+  });
+}
+
 export function vibratePulse(ms: number | number[]) {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {

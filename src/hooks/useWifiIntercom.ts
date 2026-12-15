@@ -3,6 +3,7 @@ import {
   getSharedAudioContext,
   playCallPing,
   playKeyDownChime,
+  playPagerAlert,
   playRogerBeep,
   vibratePulse,
 } from '../utils/audioChimes';
@@ -35,7 +36,13 @@ export interface ChannelMessage {
   fromPeerId: string;
   fromName: string;
   text: string;
-  kind: 'alert' | 'message';
+  kind: 'alert' | 'message' | 'page';
+  timestamp: number;
+}
+
+export interface IncomingPage {
+  id: string;
+  fromName: string;
   timestamp: number;
 }
 
@@ -51,6 +58,57 @@ const ICE_SERVERS: RTCIceServer[] = [
   {urls: 'stun:stun.l.google.com:19302'},
   {urls: 'stun:stun1.l.google.com:19302'},
 ];
+
+const RELAY_SAMPLE_RATE = 16000;
+
+function encodePcmToBase64(floatSamples: Float32Array, sourceRate: number): string {
+  const ratio = sourceRate / RELAY_SAMPLE_RATE;
+  const outLength = Math.max(1, Math.floor(floatSamples.length / ratio));
+  const pcmBytes = new Uint8Array(outLength * 2);
+  const view = new DataView(pcmBytes.buffer);
+
+  for (let i = 0; i < outLength; i++) {
+    const srcPos = i * ratio;
+    const idx0 = Math.floor(srcPos);
+    const idx1 = Math.min(floatSamples.length - 1, idx0 + 1);
+    const frac = srcPos - idx0;
+    const sample = floatSamples[idx0] * (1 - frac) + floatSamples[idx1] * frac;
+    const clamped = Math.max(-1, Math.min(1, sample));
+    const int16 = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    view.setInt16(i * 2, int16, true);
+  }
+
+  let binary = '';
+  for (let i = 0; i < pcmBytes.length; i++) {
+    binary += String.fromCharCode(pcmBytes[i]);
+  }
+  return btoa(binary);
+}
+
+function decodeBase64ToFloat32(b64: string): {samples: Float32Array; peak: number} | null {
+  try {
+    const binary = atob(b64);
+    const len = binary.length;
+    if (len < 2) return null;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const sampleCount = Math.floor(len / 2);
+    const view = new DataView(bytes.buffer);
+    const samples = new Float32Array(sampleCount);
+    let peak = 0;
+    for (let i = 0; i < sampleCount; i++) {
+      const val = view.getInt16(i * 2, true) / 32768;
+      samples[i] = val;
+      const abs = Math.abs(val);
+      if (abs > peak) peak = abs;
+    }
+    return {samples, peak};
+  } catch {
+    return null;
+  }
+}
 
 function detectDefaultDeviceName(): string {
   if (typeof navigator === 'undefined') return 'Android Phone';
@@ -78,6 +136,7 @@ export function useWifiIntercom() {
   });
   const [channel, setChannel] = useState<string | null>(null);
   const [autoChannel, setAutoChannel] = useState<string | null>(null);
+  const [internetChannel, setInternetChannel] = useState<string | null>(null);
   const [isPublicChannel, setIsPublicChannel] = useState<boolean>(true);
   const [talkMode, setTalkMode] = useState<TalkMode>('ptt');
   const [isTalking, setIsTalking] = useState<boolean>(false);
@@ -87,6 +146,13 @@ export function useWifiIntercom() {
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [lobbyRooms, setLobbyRooms] = useState<RoomSummary[]>([]);
   const [messages, setMessages] = useState<ChannelMessage[]>([]);
+  const [incomingPage, setIncomingPage] = useState<IncomingPage | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
   const [localAudioLevel, setLocalAudioLevel] = useState<number>(0);
   const [remoteAudioLevel, setRemoteAudioLevel] = useState<number>(0);
   const [callSeconds, setCallSeconds] = useState<number>(0);
@@ -106,7 +172,11 @@ export function useWifiIntercom() {
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const remoteAudioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const nextRelayPlayTimeRef = useRef<number>(0);
+  const relayRxUntilRef = useRef<number>(0);
+  const relayRxLevelRef = useRef<number>(0);
 
+  const selfIdRef = useRef<string>(selfId);
   const talkModeRef = useRef<TalkMode>(talkMode);
   const isTalkingRef = useRef<boolean>(isTalking);
   const isMutedRef = useRef<boolean>(isMuted);
@@ -114,7 +184,9 @@ export function useWifiIntercom() {
   const deviceNameRef = useRef<string>(deviceName);
   const isPublicRef = useRef<boolean>(isPublicChannel);
   const audioSettingsRef = useRef<AudioSettings>(audioSettings);
+  const peersRef = useRef<PeerInfo[]>(peers);
 
+  selfIdRef.current = selfId;
   talkModeRef.current = talkMode;
   isTalkingRef.current = isTalking;
   isMutedRef.current = isMuted;
@@ -122,12 +194,127 @@ export function useWifiIntercom() {
   deviceNameRef.current = deviceName;
   isPublicRef.current = isPublicChannel;
   audioSettingsRef.current = audioSettings;
+  peersRef.current = peers;
 
   const sendWs = useCallback((payload: unknown) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
     }
+  }, []);
+
+  const requestPagerPermission = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotificationPermission('unsupported');
+      return 'unsupported' as const;
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setNotificationPermission(result);
+      return result;
+    } catch {
+      return Notification.permission;
+    }
+  }, []);
+
+  const dismissPage = useCallback(() => {
+    setIncomingPage(null);
+    if (typeof document !== 'undefined') {
+      document.title = 'AirWave Intercom';
+    }
+  }, []);
+
+  // Restore document title when user returns to the paged tab/app
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        document.title = 'AirWave Intercom';
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  const triggerBackgroundPageWake = useCallback((fromName: string) => {
+    playPagerAlert();
+    vibratePulse([220, 100, 220, 100, 320]);
+
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      document.title = `PAGE from ${fromName} — AirWave`;
+      try {
+        window.focus();
+      } catch {
+        // Focus may be gated by browser policy
+      }
+
+      if ('Notification' in window && Notification.permission === 'granted') {
+        const title = `Incoming Page from ${fromName}`;
+        const options = {
+          body: 'Tap to open AirWave Intercom and talk.',
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag: 'airwave-page',
+          renotify: true,
+          requireInteraction: true,
+          vibrate: [220, 100, 220, 100, 320],
+        } as NotificationOptions;
+
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.ready
+            .then((reg) => reg.showNotification(title, options))
+            .catch(() => {
+              try {
+                const n = new Notification(title, options);
+                n.onclick = () => {
+                  window.focus();
+                  n.close();
+                };
+              } catch {
+                // Notification blocked
+              }
+            });
+        } else {
+          try {
+            const n = new Notification(title, options);
+            n.onclick = () => {
+              window.focus();
+              n.close();
+            };
+          } catch {
+            // Notification blocked
+          }
+        }
+      }
+    }
+  }, []);
+
+  const playRelayedPcm = useCallback((b64: string) => {
+    const decoded = decodeBase64ToFloat32(b64);
+    if (!decoded) return;
+    relayRxUntilRef.current = Date.now() + 260;
+    relayRxLevelRef.current = Math.min(1, decoded.peak * 2.4);
+
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+
+    const buffer = ctx.createBuffer(1, decoded.samples.length, RELAY_SAMPLE_RATE);
+    buffer.getChannelData(0).set(decoded.samples);
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+
+    const gain = ctx.createGain();
+    gain.gain.value = audioSettingsRef.current.speakerVolume;
+
+    source.connect(gain);
+    gain.connect(ctx.destination);
+
+    const now = ctx.currentTime;
+    if (nextRelayPlayTimeRef.current < now || nextRelayPlayTimeRef.current > now + 0.35) {
+      nextRelayPlayTimeRef.current = now + 0.025;
+    }
+    source.start(nextRelayPlayTimeRef.current);
+    nextRelayPlayTimeRef.current += buffer.duration;
   }, []);
 
   const updateDeviceName = useCallback(
@@ -308,7 +495,20 @@ export function useWifiIntercom() {
       pc.onconnectionstatechange = () => {
         const state = pc.connectionState;
         setPeers((prev) =>
-          prev.map((p) => (p.id === remotePeerId ? {...p, connectionState: state} : p)),
+          prev.map((p) =>
+            p.id === remotePeerId
+              ? {
+                  ...p,
+                  connectionState: state,
+                  routeLabel:
+                    state === 'connected'
+                      ? p.routeLabel
+                      : p.sameNetwork
+                        ? 'Wi-Fi Relay'
+                        : 'Internet Relay',
+                }
+              : p,
+          ),
         );
       };
 
@@ -364,9 +564,9 @@ export function useWifiIntercom() {
               candType === 'host'
                 ? 'Direct Wi-Fi LAN'
                 : candType === 'srflx' || candType === 'prflx'
-                  ? 'Peer-to-Peer NAT'
+                  ? 'Internet P2P'
                   : candType === 'relay'
-                    ? 'Relayed'
+                    ? 'Internet Relay'
                     : 'Peer Link';
             const rttMs =
               typeof pairRecord.currentRoundTripTime === 'number'
@@ -386,11 +586,13 @@ export function useWifiIntercom() {
     return () => window.clearInterval(interval);
   }, [channel]);
 
-  // Real-time Web Audio level meter for local mic & remote audio
+  // Real-time Web Audio level meter + Internet/Android PCM relay uplink when needed
   useEffect(() => {
     let rafId = 0;
     let analyser: AnalyserNode | null = null;
     let source: MediaStreamAudioSourceNode | null = null;
+    let processor: ScriptProcessorNode | null = null;
+    let silentGain: GainNode | null = null;
 
     if (micReady && localStreamRef.current) {
       const ctx = getSharedAudioContext();
@@ -400,6 +602,30 @@ export function useWifiIntercom() {
           analyser.fftSize = 128;
           source = ctx.createMediaStreamSource(localStreamRef.current);
           source.connect(analyser);
+
+          processor = ctx.createScriptProcessor(1024, 1, 1);
+          silentGain = ctx.createGain();
+          silentGain.gain.value = 0;
+
+          processor.onaudioprocess = (ev) => {
+            const activeTx =
+              talkModeRef.current === 'duplex' ? !isMutedRef.current : isTalkingRef.current;
+            if (!activeTx || !channelRef.current || peersRef.current.length === 0) return;
+
+            // Relay over WebSocket whenever any peer is not directly connected via WebRTC (e.g., native Android or strict cellular NAT)
+            const needsRelay = peersRef.current.some(
+              (p) => peerConnectionsRef.current.get(p.id)?.connectionState !== 'connected',
+            );
+            if (!needsRelay) return;
+
+            const input = ev.inputBuffer.getChannelData(0);
+            const b64 = encodePcmToBase64(input, ctx.sampleRate);
+            sendWs({type: 'audio:frame', data: b64});
+          };
+
+          source.connect(processor);
+          processor.connect(silentGain);
+          silentGain.connect(ctx.destination);
         } catch {
           analyser = null;
         }
@@ -409,7 +635,11 @@ export function useWifiIntercom() {
     const buffer = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
 
     const tick = () => {
-      if (analyser && buffer && (talkModeRef.current === 'duplex' ? !isMutedRef.current : isTalkingRef.current)) {
+      if (
+        analyser &&
+        buffer &&
+        (talkModeRef.current === 'duplex' ? !isMutedRef.current : isTalkingRef.current)
+      ) {
         analyser.getByteTimeDomainData(buffer);
         let peak = 0;
         for (let i = 0; i < buffer.length; i++) {
@@ -421,10 +651,18 @@ export function useWifiIntercom() {
         setLocalAudioLevel((prev) => (prev < 0.01 ? 0 : prev * 0.72));
       }
 
-      // Remote peer talking level indicator
-      const anyRemoteTalking = peers.some((p) => p.isTalking || (p.mode === 'duplex' && !p.isMuted && p.connectionState === 'connected'));
+      const relayActive = Date.now() < relayRxUntilRef.current;
+      const anyRemoteTalking = peersRef.current.some(
+        (p) =>
+          p.isTalking ||
+          (p.mode === 'duplex' && !p.isMuted && p.connectionState === 'connected'),
+      );
       setRemoteAudioLevel((prev) => {
-        const target = anyRemoteTalking ? 0.55 + Math.random() * 0.25 : 0;
+        const target = relayActive
+          ? Math.max(0.3, relayRxLevelRef.current)
+          : anyRemoteTalking
+            ? 0.55 + Math.random() * 0.25
+            : 0;
         return prev * 0.65 + target * 0.35;
       });
 
@@ -435,13 +673,15 @@ export function useWifiIntercom() {
     return () => {
       window.cancelAnimationFrame(rafId);
       try {
+        processor?.disconnect();
+        silentGain?.disconnect();
         source?.disconnect();
         analyser?.disconnect();
       } catch {
         // Ignore cleanup errors
       }
     };
-  }, [micReady, peers]);
+  }, [micReady, sendWs]);
 
   // Call duration timer while connected to a channel with at least one peer
   useEffect(() => {
@@ -493,9 +733,14 @@ export function useWifiIntercom() {
         const type = String(msg.type || '');
 
         if (type === 'session:init') {
-          setSelfId(String(msg.peerId || ''));
+          const nextSelfId = String(msg.peerId || '');
+          selfIdRef.current = nextSelfId;
+          setSelfId(nextSelfId);
           if (typeof msg.autoChannel === 'string' && msg.autoChannel) {
             setAutoChannel(msg.autoChannel);
+          }
+          if (typeof msg.internetChannel === 'string' && msg.internetChannel) {
+            setInternetChannel(msg.internetChannel);
           }
           if (Array.isArray(msg.rooms)) {
             setLobbyRooms(msg.rooms as RoomSummary[]);
@@ -514,7 +759,6 @@ export function useWifiIntercom() {
           const joinedPeers = (Array.isArray(msg.peers) ? msg.peers : []) as PeerInfo[];
           setChannel(String(msg.channel || ''));
           setPeers(joinedPeers);
-          // Existing peers initiate offers to newly joined peer; wait for offers cleanly
           return;
         }
 
@@ -595,19 +839,39 @@ export function useWifiIntercom() {
           return;
         }
 
+        if (type === 'audio:frame') {
+          const fromId = String(msg.fromPeerId || '');
+          const data = typeof msg.data === 'string' ? msg.data : '';
+          if (!data) return;
+          if (peerConnectionsRef.current.get(fromId)?.connectionState === 'connected') {
+            return;
+          }
+          playRelayedPcm(data);
+          return;
+        }
+
         if (type === 'channel:nudge') {
           const item: ChannelMessage = {
             id: String(msg.id || Date.now()),
             fromPeerId: String(msg.fromPeerId || ''),
             fromName: String(msg.fromName || 'Phone'),
             text: String(msg.text || ''),
-            kind: msg.kind === 'alert' ? 'alert' : 'message',
+            kind: msg.kind === 'page' ? 'page' : msg.kind === 'alert' ? 'alert' : 'message',
             timestamp: Number(msg.timestamp || Date.now()),
           };
           setMessages((prev) => [...prev.slice(-24), item]);
-          if (item.kind === 'alert' && item.fromPeerId !== selfId) {
-            playCallPing(true);
-            vibratePulse([90, 60, 90]);
+          if (item.fromPeerId !== selfIdRef.current) {
+            if (item.kind === 'page') {
+              setIncomingPage({
+                id: item.id,
+                fromName: item.fromName,
+                timestamp: item.timestamp,
+              });
+              triggerBackgroundPageWake(item.fromName);
+            } else if (item.kind === 'alert') {
+              playCallPing(true);
+              vibratePulse([90, 60, 90]);
+            }
           }
         }
       };
@@ -630,7 +894,15 @@ export function useWifiIntercom() {
       cleanupAllPeers();
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
-  }, [cleanupAllPeers, cleanupPeerConnection, createPeerConnection, flushPendingIce, selfId, sendWs]);
+  }, [
+    cleanupAllPeers,
+    cleanupPeerConnection,
+    createPeerConnection,
+    flushPendingIce,
+    playRelayedPcm,
+    sendWs,
+    triggerBackgroundPageWake,
+  ]);
 
   const joinChannel = useCallback(
     async (
@@ -646,6 +918,7 @@ export function useWifiIntercom() {
 
       cleanupAllPeers();
       setMessages([]);
+      setIncomingPage(null);
       const nextPublic = options?.isPublic ?? isPublicRef.current;
       setIsPublicChannel(nextPublic);
       setChannel(cleanChannel);
@@ -683,6 +956,7 @@ export function useWifiIntercom() {
     setChannel(null);
     setPeers([]);
     setMessages([]);
+    setIncomingPage(null);
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete('channel');
@@ -699,7 +973,6 @@ export function useWifiIntercom() {
       const stream = await ensureMicrophone();
       if (!stream) return;
     }
-    // Resume any paused remote audio elements on user gesture
     for (const audioEl of remoteAudioElsRef.current.values()) {
       if (audioEl.paused) {
         audioEl.play().catch(() => {});
@@ -751,12 +1024,20 @@ export function useWifiIntercom() {
   }, [sendWs]);
 
   const sendNudge = useCallback(
-    (text: string, kind: 'alert' | 'message' = 'message') => {
+    (text: string, kind: 'alert' | 'message' | 'page' = 'message') => {
       if (!channelRef.current || !text.trim()) return;
       sendWs({type: 'channel:nudge', text: text.trim(), kind});
     },
     [sendWs],
   );
+
+  const sendPage = useCallback(() => {
+    if (!channelRef.current) return;
+    getSharedAudioContext();
+    playCallPing(true);
+    vibratePulse(35);
+    sendWs({type: 'channel:nudge', text: 'Pager Alert', kind: 'page'});
+  }, [sendWs]);
 
   const updateAudioSettings = useCallback(
     async (patch: Partial<AudioSettings>) => {
@@ -791,6 +1072,7 @@ export function useWifiIntercom() {
     updateDeviceName,
     channel,
     autoChannel,
+    internetChannel,
     manualLeftRef,
     isPublicChannel,
     togglePublicVisibility,
@@ -805,6 +1087,10 @@ export function useWifiIntercom() {
     peers,
     lobbyRooms,
     messages,
+    incomingPage,
+    dismissPage,
+    notificationPermission,
+    requestPagerPermission,
     localAudioLevel,
     remoteAudioLevel,
     callSeconds,
@@ -815,5 +1101,6 @@ export function useWifiIntercom() {
     startTalking,
     stopTalking,
     sendNudge,
+    sendPage,
   };
 }

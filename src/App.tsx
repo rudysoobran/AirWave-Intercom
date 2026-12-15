@@ -4,6 +4,7 @@ import {
   BellRing,
   Code2,
   Download,
+  Globe,
   LogOut,
   Mic,
   MicOff,
@@ -91,9 +92,10 @@ export default function App() {
       }
     }
 
-    if (intercom.autoChannel) {
+    const targetAuto = intercom.internetChannel || intercom.autoChannel;
+    if (targetAuto) {
       autoJoinedRef.current = true;
-      intercom.joinChannel(intercom.autoChannel, {
+      intercom.joinChannel(targetAuto, {
         isPublic: true,
         silentMic: true,
         syncUrl: false,
@@ -146,11 +148,14 @@ export default function App() {
         ? `${linked.routeLabel} · ${linked.rttMs} ms`
         : linked.routeLabel;
     }
-    return intercom.peers.length > 0 ? 'Negotiating Audio Link' : 'Listening on Same Wi-Fi';
+    return intercom.peers.length > 0 ? 'Negotiating Audio Link' : 'Listening (Internet + Wi-Fi)';
   }, [intercom.peers]);
 
   const isAutoWifiChannel = Boolean(
     intercom.channel && intercom.autoChannel && intercom.channel === intercom.autoChannel,
+  );
+  const isInternetGlobalChannel = Boolean(
+    intercom.channel && intercom.internetChannel && intercom.channel === intercom.internetChannel,
   );
 
   const handleJoinSubmit = (e: React.FormEvent) => {
@@ -165,6 +170,18 @@ export default function App() {
     const code = suggestedCode;
     setSuggestedCode(generateChannelCode());
     intercom.joinChannel(code, {isPublic: true});
+    setShowChannelSwitcher(false);
+    setActiveTab('intercom');
+  };
+
+  const handleReconnectInternet = () => {
+    const target = intercom.internetChannel || intercom.autoChannel;
+    if (!target) return;
+    intercom.joinChannel(target, {
+      isPublic: true,
+      silentMic: false,
+      syncUrl: false,
+    });
     setShowChannelSwitcher(false);
     setActiveTab('intercom');
   };
@@ -374,25 +391,27 @@ export default function App() {
                   </div>
 
                   <h1 className="mt-2 max-w-xl text-2xl font-bold tracking-tight text-slate-900 [text-wrap:balance] sm:text-3xl dark:text-slate-50">
-                    Talk phone to phone over Wi-Fi
+                    Talk phone to phone over Internet & Wi-Fi
                   </h1>
                   <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                    Reconnect automatically to phones on your Wi-Fi or enter a private 4-digit
-                    channel code.
+                    Reconnect automatically to phones over the Internet or local Wi-Fi, or enter a
+                    private 4-digit channel code.
                   </p>
 
                   <div className="mt-6 grid gap-3 sm:grid-cols-2">
                     <button
                       type="button"
                       onClick={
-                        intercom.autoChannel ? handleReconnectAutoWifi : handleStartNewChannel
+                        intercom.internetChannel || intercom.autoChannel
+                          ? handleReconnectInternet
+                          : handleStartNewChannel
                       }
                       className="inline-flex min-h-[52px] items-center justify-center gap-2.5 rounded-2xl bg-orange-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-orange-700 active:scale-[0.98] cursor-pointer"
                     >
-                      <Wifi className="h-5 w-5" aria-hidden="true" />
+                      <Globe className="h-5 w-5" aria-hidden="true" />
                       <span>
-                        {intercom.autoChannel
-                          ? 'Auto-Connect Wi-Fi'
+                        {intercom.internetChannel || intercom.autoChannel
+                          ? 'Auto-Connect Internet + Wi-Fi'
                           : `Start Channel ${suggestedCode}`}
                       </span>
                     </button>
@@ -424,7 +443,13 @@ export default function App() {
                   <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5 sm:gap-3 sm:pb-4 dark:border-slate-800">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-500 sm:gap-2 sm:text-xs dark:text-slate-400">
-                        <span>{isAutoWifiChannel ? 'Same Wi-Fi Auto-Link' : 'Private Channel'}</span>
+                        <span>
+                          {isInternetGlobalChannel
+                            ? 'Internet + Wi-Fi Auto-Link'
+                            : isAutoWifiChannel
+                              ? 'Same Wi-Fi Only'
+                              : 'Private Channel'}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span className="truncate">{primaryRouteLabel}</span>
                         {intercom.peers.length > 0 && (
@@ -437,7 +462,11 @@ export default function App() {
                         )}
                       </div>
                       <h1 className="mt-0.5 truncate font-display text-xl font-bold tracking-tight text-slate-900 sm:mt-1 sm:text-2xl dark:text-slate-50">
-                        {isAutoWifiChannel ? 'Wi-Fi Intercom' : `Channel ${intercom.channel}`}
+                        {isInternetGlobalChannel
+                          ? 'AirWave Intercom'
+                          : isAutoWifiChannel
+                            ? 'Wi-Fi Intercom'
+                            : `Channel ${intercom.channel}`}
                       </h1>
                     </div>
 
@@ -463,22 +492,57 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Incoming Page Alert Banner */}
+                  {intercom.incomingPage && (
+                    <div className="mt-2.5 flex items-center justify-between gap-2.5 rounded-2xl border border-orange-300 bg-orange-50 px-3.5 py-2.5 dark:border-orange-700 dark:bg-orange-950/60">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <BellRing className="h-5 w-5 shrink-0 text-orange-600 dark:text-orange-400" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-orange-950 sm:text-sm dark:text-orange-100">
+                            Incoming Page from {intercom.incomingPage.fromName}
+                          </div>
+                          <div className="text-[11px] text-orange-800 dark:text-orange-300">
+                            Hold Talk to respond
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={intercom.dismissPage}
+                        className="min-h-[36px] shrink-0 rounded-xl bg-orange-600 px-3 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+
                   {/* Optional Inline Channel Switcher */}
                   {showChannelSwitcher && (
                     <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          Switch to a Private Code or Auto Wi-Fi
+                          Switch Network Scope or Private Code
                         </span>
-                        {!isAutoWifiChannel && intercom.autoChannel && (
-                          <button
-                            type="button"
-                            onClick={handleReconnectAutoWifi}
-                            className="text-xs font-semibold text-orange-600 hover:underline dark:text-orange-400 cursor-pointer"
-                          >
-                            Return to Auto Wi-Fi
-                          </button>
-                        )}
+                        <div className="flex items-center gap-3">
+                          {!isInternetGlobalChannel && intercom.internetChannel && (
+                            <button
+                              type="button"
+                              onClick={handleReconnectInternet}
+                              className="text-xs font-semibold text-orange-600 hover:underline dark:text-orange-400 cursor-pointer"
+                            >
+                              Internet + Wi-Fi
+                            </button>
+                          )}
+                          {!isAutoWifiChannel && intercom.autoChannel && (
+                            <button
+                              type="button"
+                              onClick={handleReconnectAutoWifi}
+                              className="text-xs font-semibold text-slate-700 hover:underline dark:text-slate-300 cursor-pointer"
+                            >
+                              Same Wi-Fi Only
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <form onSubmit={handleJoinSubmit} className="mt-3 flex flex-wrap gap-2">
                         <input
@@ -680,49 +744,62 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Modern Tactile Thumb-Zone Trigger */}
+                  {/* Modern Tactile Thumb-Zone Trigger + Pager Button */}
                   <div className="mt-3 sm:mt-4">
                     {intercom.talkMode === 'ptt' ? (
-                      <button
-                        type="button"
-                        onPointerDown={(e) => {
-                          e.preventDefault();
-                          intercom.startTalking();
-                        }}
-                        onPointerUp={() => intercom.stopTalking()}
-                        onPointerLeave={() => intercom.stopTalking()}
-                        onPointerCancel={() => intercom.stopTalking()}
-                        onContextMenu={(e) => e.preventDefault()}
-                        className={`flex min-h-[104px] w-full touch-none select-none flex-col items-center justify-center gap-1.5 rounded-[22px] border px-5 py-3.5 text-center transition-all duration-100 active:scale-[0.985] sm:min-h-[136px] sm:gap-2.5 sm:rounded-3xl sm:px-6 sm:py-5 cursor-pointer ${
-                          intercom.isTalking
-                            ? 'border-orange-500 bg-orange-600 text-white shadow-lg shadow-orange-600/25'
-                            : 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800 dark:border-slate-700 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200'
-                        }`}
-                      >
-                        <div
-                          className={`flex h-10 w-10 items-center justify-center rounded-2xl sm:h-12 sm:w-12 ${
+                      <div className="grid grid-cols-4 gap-2 sm:gap-3">
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            intercom.startTalking();
+                          }}
+                          onPointerUp={() => intercom.stopTalking()}
+                          onPointerLeave={() => intercom.stopTalking()}
+                          onPointerCancel={() => intercom.stopTalking()}
+                          onContextMenu={(e) => e.preventDefault()}
+                          className={`col-span-3 flex min-h-[104px] touch-none select-none flex-col items-center justify-center gap-1.5 rounded-[22px] border px-4 py-3.5 text-center transition-all duration-100 active:scale-[0.985] sm:min-h-[136px] sm:gap-2.5 sm:rounded-3xl sm:px-6 sm:py-5 cursor-pointer ${
                             intercom.isTalking
-                              ? 'bg-white/20 text-white'
-                              : 'bg-white/10 text-white dark:bg-slate-900/10 dark:text-slate-950'
+                              ? 'border-orange-500 bg-orange-600 text-white shadow-lg shadow-orange-600/25'
+                              : 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800 dark:border-slate-700 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200'
                           }`}
                         >
-                          <Mic className="h-5 w-5 sm:h-6 sm:w-6" aria-hidden="true" />
-                        </div>
-                        <span className="font-display text-lg font-bold tracking-tight sm:text-xl">
-                          {intercom.isTalking ? 'Transmitting Voice' : 'Hold to Talk'}
-                        </span>
-                        <span className="text-[11px] opacity-80 sm:text-xs">
-                          {intercom.isTalking
-                            ? 'Release finger to listen'
-                            : 'Press and hold thumb (or Spacebar)'}
-                        </span>
-                      </button>
+                          <div
+                            className={`flex h-10 w-10 items-center justify-center rounded-2xl sm:h-12 sm:w-12 ${
+                              intercom.isTalking
+                                ? 'bg-white/20 text-white'
+                                : 'bg-white/10 text-white dark:bg-slate-900/10 dark:text-slate-950'
+                            }`}
+                          >
+                            <Mic className="h-5 w-5 sm:h-6 sm:w-6" aria-hidden="true" />
+                          </div>
+                          <span className="font-display text-lg font-bold tracking-tight sm:text-xl">
+                            {intercom.isTalking ? 'Transmitting' : 'Hold to Talk'}
+                          </span>
+                          <span className="text-[11px] opacity-80 sm:text-xs">
+                            {intercom.isTalking
+                              ? 'Release to listen'
+                              : 'Hold thumb or Spacebar'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={intercom.sendPage}
+                          className="col-span-1 flex min-h-[104px] flex-col items-center justify-center gap-1.5 rounded-[22px] border border-orange-200 bg-orange-50 px-2 py-3 text-orange-800 transition-colors hover:bg-orange-100 active:scale-[0.97] sm:min-h-[136px] sm:rounded-3xl dark:border-orange-900/80 dark:bg-orange-950/60 dark:text-orange-200 dark:hover:bg-orange-900/60 cursor-pointer"
+                        >
+                          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-600 text-white sm:h-11 sm:w-11">
+                            <BellRing className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
+                          </div>
+                          <span className="text-xs font-bold sm:text-sm">Page</span>
+                        </button>
+                      </div>
                     ) : (
-                      <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="grid gap-3 sm:grid-cols-3">
                         <button
                           type="button"
                           onClick={intercom.toggleMute}
-                          className={`flex min-h-[88px] items-center justify-center gap-3 rounded-3xl px-5 py-4 text-base font-semibold transition-colors active:scale-[0.98] cursor-pointer ${
+                          className={`flex min-h-[88px] items-center justify-center gap-3 rounded-3xl px-5 py-4 text-base font-semibold transition-colors active:scale-[0.98] sm:col-span-2 cursor-pointer ${
                             intercom.isMuted
                               ? 'border border-slate-200 bg-slate-100 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
                               : 'bg-emerald-600 text-white hover:bg-emerald-700'
@@ -743,15 +820,28 @@ export default function App() {
 
                         <button
                           type="button"
-                          onClick={() => intercom.switchTalkMode('ptt')}
-                          className="flex min-h-[88px] items-center justify-center gap-2.5 rounded-3xl border border-slate-200 bg-white px-5 py-4 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                          onClick={intercom.sendPage}
+                          className="flex min-h-[72px] items-center justify-center gap-2 rounded-3xl border border-orange-200 bg-orange-50 px-5 py-3 text-sm font-bold text-orange-800 transition-colors hover:bg-orange-100 sm:min-h-[88px] dark:border-orange-900/80 dark:bg-orange-950/60 dark:text-orange-200 cursor-pointer"
                         >
-                          <Radio className="h-5 w-5" aria-hidden="true" />
-                          Switch to Push-to-Talk
+                          <BellRing className="h-5 w-5" aria-hidden="true" />
+                          Page Phone
                         </button>
                       </div>
                     )}
                   </div>
+
+                  {intercom.notificationPermission === 'default' && (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                      <span className="truncate">Enable alerts to wake app from background when paged</span>
+                      <button
+                        type="button"
+                        onClick={intercom.requestPagerPermission}
+                        className="min-h-[34px] shrink-0 rounded-lg bg-orange-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-orange-700 cursor-pointer"
+                      >
+                        Allow Alerts
+                      </button>
+                    </div>
+                  )}
 
                   {/* Inline Samsung S20 QR Code Strip (GitHub direct APK download) */}
                   <div className="mt-3 lg:hidden">
@@ -765,16 +855,16 @@ export default function App() {
                   <div className="mt-4 border-t border-slate-100 pt-4 sm:mt-6 sm:pt-5 dark:border-slate-800">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                        Quick Phone Ping & Notes
+                        Quick Notes & Pager
                       </span>
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => intercom.sendNudge('Ring alert', 'alert')}
+                          onClick={intercom.sendPage}
                           className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-orange-800 transition-colors hover:bg-orange-100 dark:border-orange-900 dark:bg-orange-950/60 dark:text-orange-200 cursor-pointer"
                         >
                           <BellRing className="h-4 w-4" aria-hidden="true" />
-                          Ring Phone
+                          Page Phone
                         </button>
                         {['Pick up', 'On my way', 'Copy that'].map((phrase) => (
                           <button

@@ -202,13 +202,15 @@ async function startServer() {
     };
     peers.set(peerId, peer);
 
-    // Send initial identity, automatic same-Wi-Fi channel, and open nearby channels
+    // Send initial identity, automatic same-Wi-Fi channel, global internet channel, and open nearby channels
     const autoChannel = `WIFI-${networkHash.slice(0, 4).toUpperCase()}`;
+    const internetChannel = 'AIRWAVE-NET';
     safeSend(ws, {
       type: 'session:init',
       peerId,
       networkHash,
       autoChannel,
+      internetChannel,
       rooms: getPublicRoomsForViewer(networkHash),
     });
 
@@ -332,10 +334,23 @@ async function startServer() {
         return;
       }
 
+      if (type === 'audio:frame') {
+        if (!peer.channel) return;
+        const pcmBase64 = typeof msg.data === 'string' ? msg.data : '';
+        if (!pcmBase64 || pcmBase64.length > 16384) return;
+        broadcastToRoom(peer.channel, peer.id, () => ({
+          type: 'audio:frame',
+          fromPeerId: peer.id,
+          fromName: peer.name,
+          data: pcmBase64,
+        }));
+        return;
+      }
+
       if (type === 'channel:nudge') {
         if (!peer.channel) return;
         const text = String(msg.text || 'Chime').trim().slice(0, 140);
-        const kind = msg.kind === 'alert' ? 'alert' : 'message';
+        const kind = msg.kind === 'page' ? 'page' : msg.kind === 'alert' ? 'alert' : 'message';
         broadcastToRoom(peer.channel, null, () => ({
           type: 'channel:nudge',
           id: crypto.randomUUID().slice(0, 8),
