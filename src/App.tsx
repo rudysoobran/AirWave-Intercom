@@ -191,9 +191,9 @@ export default function App() {
     intercom.talkMode === 'duplex' ? !intercom.isMuted && intercom.micReady : intercom.isTalking;
 
   return (
-    <div className="min-h-screen bg-[#F3F4F6] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen bg-[#F4F6F9] text-slate-900 dark:bg-[#060911] dark:text-slate-100">
       {/* Top Bar Contract: Brand — Nav Links — 1 Primary Action */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur-md pt-safe dark:border-slate-800 dark:bg-slate-900/90">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur-md pt-safe dark:border-slate-800/90 dark:bg-[#0B0F17]/90">
         <div className="mx-auto flex h-12 max-w-6xl items-center justify-between gap-4 px-3.5 sm:h-14 sm:gap-8 sm:px-6">
           <a
             href="/"
@@ -247,7 +247,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-3 pb-20 pt-3 sm:px-6 sm:pt-6 md:pb-12 md:pt-8">
+      <main className="mx-auto max-w-6xl px-3 pb-20 pt-2 sm:px-6 sm:pt-6 md:pb-12 md:pt-8">
         {showQrInstallBanner && !pwa.isInstalled && (
           <div className="mb-6 flex flex-col justify-between gap-4 rounded-2xl border border-orange-200 bg-orange-50 p-4 sm:flex-row sm:items-center dark:border-orange-900 dark:bg-orange-950/50">
             <div>
@@ -423,9 +423,9 @@ export default function App() {
                 </section>
               ) : (
                 /* Modern Handset Active Display */
-                <section className="rounded-3xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+                <section className="rounded-[24px] border border-slate-200 bg-white p-3.5 sm:rounded-3xl sm:p-6 dark:border-slate-800/90 dark:bg-[#0F1522]">
                   {/* Top Handset Status Strip */}
-                  <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3 sm:gap-3 sm:pb-4 dark:border-slate-800">
+                  <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5 sm:gap-3 sm:pb-4 dark:border-slate-800">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-500 sm:gap-2 sm:text-xs dark:text-slate-400">
                         <span>{isAutoWifiChannel ? 'Same Wi-Fi Auto-Link' : 'Private Channel'}</span>
@@ -612,33 +612,33 @@ export default function App() {
 
                   {/* Mic Permission Notice (only if denied/needed) */}
                   {intercom.micError ? (
-                    <div className="mt-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900 sm:flex-row sm:items-center dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-100">
+                    <div className="mt-2.5 flex flex-col items-start justify-between gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900 sm:mt-4 sm:flex-row sm:items-center sm:p-4 sm:text-sm dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-100">
                       <span>{intercom.micError}</span>
                       <button
                         type="button"
                         onClick={() => intercom.ensureMicrophone()}
-                        className="min-h-[44px] shrink-0 rounded-xl bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 cursor-pointer"
+                        className="min-h-[40px] shrink-0 rounded-xl bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 cursor-pointer"
                       >
                         Enable Mic
                       </button>
                     </div>
                   ) : (
                     !intercom.micReady && (
-                      <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
-                        <span>Microphone activates automatically when you tap Talk.</span>
+                      <div className="mt-2.5 flex items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700 sm:mt-4 sm:px-4 sm:py-3 sm:text-xs dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                        <span className="truncate">Mic activates on Talk</span>
                         <button
                           type="button"
                           onClick={() => intercom.ensureMicrophone()}
-                          className="min-h-[36px] shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 cursor-pointer"
+                          className="min-h-[34px] shrink-0 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 sm:px-3 sm:text-xs dark:bg-slate-100 dark:text-slate-950 cursor-pointer"
                         >
-                          Enable Now
+                          Enable Mic
                         </button>
                       </div>
                     )
                   )}
 
                   {/* Obsidian Acoustic Waveform Display */}
-                  <div className="mt-3 sm:mt-4">
+                  <div className="mt-2.5 sm:mt-4">
                     <VoiceMeter
                       localLevel={intercom.localAudioLevel}
                       remoteLevel={intercom.remoteAudioLevel}
@@ -697,7 +697,7 @@ export default function App() {
                         onPointerLeave={() => intercom.stopTalking()}
                         onPointerCancel={() => intercom.stopTalking()}
                         onContextMenu={(e) => e.preventDefault()}
-                        className={`flex min-h-[112px] w-full touch-none select-none flex-col items-center justify-center gap-2 rounded-3xl border px-5 py-4 text-center transition-all duration-100 active:scale-[0.985] sm:min-h-[136px] sm:gap-2.5 sm:px-6 sm:py-5 cursor-pointer ${
+                        className={`flex min-h-[104px] w-full touch-none select-none flex-col items-center justify-center gap-1.5 rounded-[22px] border px-5 py-3.5 text-center transition-all duration-100 active:scale-[0.985] sm:min-h-[136px] sm:gap-2.5 sm:rounded-3xl sm:px-6 sm:py-5 cursor-pointer ${
                           intercom.isTalking
                             ? 'border-orange-500 bg-orange-600 text-white shadow-lg shadow-orange-600/25'
                             : 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800 dark:border-slate-700 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200'
@@ -757,8 +757,19 @@ export default function App() {
                     )}
                   </div>
 
+                  {/* Inline Samsung S20 QR Code Strip (visible on mobile right under Talk trigger) */}
+                  <div className="mt-3 lg:hidden">
+                    <QrPairingCard
+                      channel={intercom.channel}
+                      suggestedChannel={suggestedCode}
+                      onActivateSuggestedChannel={handleStartNewChannel}
+                      variant="compact"
+                      onExpandQr={() => setActiveTab('pair')}
+                    />
+                  </div>
+
                   {/* Quick Phone Ping & Text Nudges */}
-                  <div className="mt-6 border-t border-slate-100 pt-5 dark:border-slate-800">
+                  <div className="mt-4 border-t border-slate-100 pt-4 sm:mt-6 sm:pt-5 dark:border-slate-800">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
                         Quick Phone Ping & Notes
@@ -831,6 +842,18 @@ export default function App() {
                     )}
                   </div>
                 </section>
+              )}
+
+              {!intercom.channel && (
+                <div className="lg:hidden">
+                  <QrPairingCard
+                    channel={intercom.channel}
+                    suggestedChannel={suggestedCode}
+                    onActivateSuggestedChannel={handleStartNewChannel}
+                    variant="compact"
+                    onExpandQr={() => setActiveTab('pair')}
+                  />
+                </div>
               )}
             </div>
 
@@ -984,7 +1007,7 @@ export default function App() {
             }`}
           >
             <QrCode className="h-5 w-5" aria-hidden="true" />
-            <span className="text-[11px] font-semibold tracking-tight">Pair</span>
+            <span className="text-[11px] font-semibold tracking-tight">QR & Pair</span>
           </button>
 
           <button

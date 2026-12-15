@@ -1,6 +1,7 @@
 package com.airwave.intercom
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -14,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +39,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,8 +64,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import kotlin.math.sin
+
+private const val GITHUB_APK_URL = "https://github.com/rudysoobran/AirWave-Intercom/releases/latest"
+private const val WEB_APP_URL = "https://ais-pre-ge77kjehvkgrzapzp43khd-610505957912.us-east1.run.app/?install=1"
 
 class MainActivity : ComponentActivity() {
 
@@ -73,8 +84,11 @@ class MainActivity : ComponentActivity() {
         audioEngine = WifiAudioEngine(applicationContext)
 
         setContent {
-            MaterialTheme {
-                AirWaveIntercomScreen(engine = audioEngine)
+            val darkTheme = isSystemInDarkTheme()
+            MaterialTheme(
+                colorScheme = if (darkTheme) darkColorScheme() else lightColorScheme()
+            ) {
+                AirWaveIntercomScreen(engine = audioEngine, isDark = darkTheme)
             }
         }
     }
@@ -86,7 +100,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
+private fun AirWaveIntercomScreen(engine: WifiAudioEngine, isDark: Boolean) {
     val context = LocalContext.current
     var hasMicPermission by remember {
         mutableStateOf(
@@ -94,6 +108,8 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var showQrModal by remember { mutableStateOf(false) }
+    var qrShowsApk by remember { mutableStateOf(true) }
 
     val micLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -123,12 +139,15 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
     val networkStatus by engine.networkStatus.collectAsState()
     val localIp by engine.localIp.collectAsState()
 
-    val pageBg = Color(0xFFF3F6FA)
-    val cardBg = Color(0xFFFFFFFF)
-    val obsidianBg = Color(0xFF0C111D)
+    val pageBg = if (isDark) Color(0xFF060911) else Color(0xFFF4F6F9)
+    val cardBg = if (isDark) Color(0xFF0F1522) else Color(0xFFFFFFFF)
+    val cardBorder = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+    val obsidianBg = Color(0xFF0B0F17)
     val emerald = Color(0xFF10B981)
-    val slate900 = Color(0xFF0F172A)
-    val slate500 = Color(0xFF64748B)
+    val orange = Color(0xFFEA580C)
+    val textPrimary = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val textSecondary = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val segmentBg = if (isDark) Color(0xFF161E2E) else Color(0xFFE2E8F0)
 
     Column(
         modifier = Modifier
@@ -136,57 +155,92 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
             .background(pageBg)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top Header Bar
+        // Samsung S20 One UI-style Top Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(cardBg)
-                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(18.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 AirWaveLogoMark(modifier = Modifier.size(34.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "AirWave",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
-                        color = slate900
+                        color = textPrimary
                     )
                     Text(
                         text = "${engine.deviceName} · $localIp",
                         fontSize = 11.sp,
-                        color = slate500,
+                        color = textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (isSpeakerphone) Color(0xFFECFDF5) else Color(0xFFF1F5F9))
-                    .border(
-                        1.dp,
-                        if (isSpeakerphone) Color(0xFFA7F3D0) else Color(0xFFE2E8F0),
-                        RoundedCornerShape(10.dp)
-                    )
-                    .clickable { engine.toggleSpeakerphone() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = if (isSpeakerphone) "Speaker On" else "Earpiece",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isSpeakerphone) Color(0xFF047857) else slate500
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9))
+                        .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
+                        .clickable { showQrModal = true }
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = "QR",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textPrimary
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isSpeakerphone) {
+                                if (isDark) Color(0xFF064E3B) else Color(0xFFECFDF5)
+                            } else {
+                                if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            if (isSpeakerphone) Color(0xFF10B981) else cardBorder,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { engine.toggleSpeakerphone() }
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = if (isSpeakerphone) "Speaker" else "Earpiece",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isSpeakerphone) {
+                            if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
+                        } else {
+                            textSecondary
+                        }
+                    )
+                }
             }
         }
 
@@ -195,10 +249,10 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xFFFEF3C7))
-                    .border(1.dp, Color(0xFFFDE68A), RoundedCornerShape(14.dp))
-                    .padding(12.dp),
+                    .border(1.dp, Color(0xFFFDE68A), RoundedCornerShape(16.dp))
+                    .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -225,10 +279,10 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xFFECFDF5))
-                    .border(1.dp, Color(0xFF6EE7B7), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .border(1.dp, Color(0xFF6EE7B7), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -251,9 +305,9 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(cardBg)
-                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(18.dp))
+                .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -273,23 +327,23 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                         text = networkStatus,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = slate900
+                        color = textPrimary
                     )
                 }
                 Text(
                     text = "${peers.size} ${if (peers.size == 1) "phone" else "phones"}",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
-                    color = slate500
+                    color = textSecondary
                 )
             }
 
             if (peers.isEmpty()) {
                 Text(
-                    text = "Open AirWave on another phone on the same Wi-Fi network — phones link automatically without a code.",
+                    text = "Open AirWave on another phone on the same Wi-Fi — phones auto-connect without a code.",
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
-                    color = slate500
+                    color = textSecondary
                 )
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -297,8 +351,8 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFFF8FAFC))
-                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                                .background(if (isDark) Color(0xFF161E2E) else Color(0xFFF8FAFC))
+                                .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -313,7 +367,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                                 text = peer.name,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = slate900
+                                color = textPrimary
                             )
                         }
                     }
@@ -321,7 +375,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
             }
         }
 
-        // Acoustic Waveform Stage (Obsidian Slate)
+        // Acoustic Waveform Stage (OLED Obsidian)
         val isReceiving = rxLevel > 0.04f || activeTalker != null
         val displayLevel = maxOf(txLevel, rxLevel)
         Column(
@@ -329,8 +383,9 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
                 .background(obsidianBg)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(22.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -348,8 +403,8 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp,
                     color = when {
-                        isTransmitting -> Color(0xFF34D399)
-                        isReceiving -> Color(0xFF38BDF8)
+                        isTransmitting -> Color(0xFFFB923C)
+                        isReceiving -> Color(0xFF34D399)
                         else -> Color(0xFF94A3B8)
                     }
                 )
@@ -366,7 +421,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                 isReceiving = isReceiving,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .height(52.dp)
             )
         }
 
@@ -375,19 +430,21 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFFE2E8F0))
+                .background(segmentBg)
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             ModeSegment(
                 label = "Push-to-Talk",
                 selected = !isDuplexLive,
+                isDark = isDark,
                 onClick = { engine.setDuplexLive(false) },
                 modifier = Modifier.weight(1f)
             )
             ModeSegment(
                 label = "Live Call",
                 selected = isDuplexLive,
+                isDark = isDark,
                 onClick = {
                     if (!hasMicPermission) {
                         micLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -399,12 +456,12 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
             )
         }
 
-        // Primary Tactile Talk Pad (fills remaining height comfortably on Samsung S20)
+        // Primary Tactile Talk Pad (ergonomic thumb target on Samsung Galaxy S20)
         val padColor by animateColorAsState(
             targetValue = when {
-                isTransmitting -> Color(0xFF059669)
-                isDuplexLive -> Color(0xFF0F172A)
-                else -> Color(0xFF1E293B)
+                isTransmitting -> orange
+                isDuplexLive -> emerald
+                else -> Color(0xFF111827)
             },
             label = "talkPadColor"
         )
@@ -416,8 +473,12 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                 .clip(RoundedCornerShape(26.dp))
                 .background(padColor)
                 .border(
-                    width = 2.dp,
-                    color = if (isTransmitting) Color(0xFF34D399) else Color(0xFF334155),
+                    width = 1.5.dp,
+                    color = when {
+                        isTransmitting -> Color(0xFFFDBA74)
+                        isDuplexLive -> Color(0xFF6EE7B7)
+                        else -> Color(0xFF334155)
+                    },
                     shape = RoundedCornerShape(26.dp)
                 )
                 .pointerInput(isDuplexLive, hasMicPermission) {
@@ -442,9 +503,9 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                MicGlyph(active = isTransmitting, modifier = Modifier.size(44.dp))
+                MicGlyph(active = isTransmitting, modifier = Modifier.size(40.dp))
                 Text(
                     text = when {
                         !hasMicPermission -> "TAP TO ENABLE MIC"
@@ -454,7 +515,7 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                     },
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp,
+                    letterSpacing = 0.5.sp,
                     color = Color.White
                 )
                 Text(
@@ -464,7 +525,64 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                         "Press & hold thumb anywhere on pad"
                     },
                     fontSize = 12.sp,
-                    color = Color(0xFFCBD5E1)
+                    color = Color(0xFFE2E8F0)
+                )
+            }
+        }
+
+        // Inline Samsung S20 QR Code Strip (tap to enlarge or share)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(cardBg)
+                .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
+                .clickable { showQrModal = true }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                    .padding(4.dp)
+            ) {
+                QrMatrixCanvas(
+                    content = if (qrShowsApk) GITHUB_APK_URL else WEB_APP_URL,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Scan QR to Download & Link",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = textPrimary
+                )
+                Text(
+                    text = if (qrShowsApk) "Android APK (GitHub Release)" else "Instant Web App",
+                    fontSize = 11.sp,
+                    color = textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "Enlarge",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textPrimary
                 )
             }
         }
@@ -478,19 +596,152 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
                 onClick = { engine.ringPeers() },
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
+                    .height(46.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Ring Nearby", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = slate900)
+                Text("Ring Nearby", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
             }
             OutlinedButton(
                 onClick = { engine.refreshDiscovery() },
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
+                    .height(46.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Scan Wi-Fi", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = slate900)
+                Text("Scan Wi-Fi", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
+            }
+        }
+    }
+
+    if (showQrModal) {
+        val activeUrl = if (qrShowsApk) GITHUB_APK_URL else WEB_APP_URL
+        Dialog(onDismissRequest = { showQrModal = false }) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = cardBg,
+                tonalElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "Scan QR on 2nd Phone",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textPrimary
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(segmentBg)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ModeSegment(
+                            label = "Android APK",
+                            selected = qrShowsApk,
+                            isDark = isDark,
+                            onClick = { qrShowsApk = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ModeSegment(
+                            label = "Web App",
+                            selected = !qrShowsApk,
+                            isDark = isDark,
+                            onClick = { qrShowsApk = false },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(216.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.White)
+                            .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(20.dp))
+                            .padding(14.dp)
+                    ) {
+                        QrMatrixCanvas(content = activeUrl, modifier = Modifier.fillMaxSize())
+                    }
+
+                    Text(
+                        text = activeUrl,
+                        fontSize = 11.sp,
+                        color = textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, activeUrl)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Share AirWave"))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Share Link", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
+                        }
+
+                        Button(
+                            onClick = { showQrModal = false },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = orange)
+                        ) {
+                            Text("Done", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrMatrixCanvas(content: String, modifier: Modifier = Modifier) {
+    val matrix = remember(content) {
+        runCatching {
+            val hints = mapOf(EncodeHintType.MARGIN to 0)
+            QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 1, 1, hints)
+        }.getOrNull()
+    }
+
+    Canvas(modifier = modifier) {
+        drawRect(color = Color.White, size = size)
+        if (matrix == null) return@Canvas
+        val cols = matrix.width
+        val rows = matrix.height
+        val cellW = size.width / cols.toFloat()
+        val cellH = size.height / rows.toFloat()
+        val moduleColor = Color(0xFF0B0F17)
+
+        for (y in 0 until rows) {
+            for (x in 0 until cols) {
+                if (matrix.get(x, y)) {
+                    drawRect(
+                        color = moduleColor,
+                        topLeft = Offset(x * cellW, y * cellH),
+                        size = Size(cellW + 0.5f, cellH + 0.5f)
+                    )
+                }
             }
         }
     }
@@ -500,26 +751,31 @@ private fun AirWaveIntercomScreen(engine: WifiAudioEngine) {
 private fun ModeSegment(
     label: String,
     selected: Boolean,
+    isDark: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val selectedBg = if (isDark) Color(0xFF0F1522) else Color.White
+    val selectedText = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val idleText = if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)
+
     Surface(
         modifier = modifier
             .clip(RoundedCornerShape(11.dp))
             .clickable(onClick = onClick),
-        color = if (selected) Color.White else Color.Transparent,
+        color = if (selected) selectedBg else Color.Transparent,
         shadowElevation = if (selected) 2.dp else 0.dp,
         shape = RoundedCornerShape(11.dp)
     ) {
         Box(
-            modifier = Modifier.padding(vertical = 10.dp),
+            modifier = Modifier.padding(vertical = 9.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label,
                 fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) Color(0xFF0F172A) else Color(0xFF475569)
+                color = if (selected) selectedText else idleText
             )
         }
     }
@@ -533,14 +789,14 @@ private fun AcousticWaveformBars(
     modifier: Modifier = Modifier
 ) {
     val activeColor = when {
-        isTransmitting -> Color(0xFF34D399)
-        isReceiving -> Color(0xFF38BDF8)
+        isTransmitting -> Color(0xFFF97316)
+        isReceiving -> Color(0xFF34D399)
         else -> Color(0xFF334155)
     }
 
     Canvas(modifier = modifier) {
         val barCount = 24
-        val gap = 6.dp.toPx()
+        val gap = 5.dp.toPx()
         val barWidth = (size.width - gap * (barCount - 1)) / barCount
         val centerY = size.height / 2f
 
@@ -575,7 +831,7 @@ private fun AirWaveLogoMark(modifier: Modifier = Modifier) {
             cornerRadius = CornerRadius(w * 0.28f, w * 0.28f)
         )
         drawArc(
-            color = Color(0xFF34D399),
+            color = Color(0xFFF97316),
             startAngle = 210f,
             sweepAngle = 120f,
             useCenter = false,
@@ -593,7 +849,7 @@ private fun AirWaveLogoMark(modifier: Modifier = Modifier) {
 
 @Composable
 private fun MicGlyph(active: Boolean, modifier: Modifier = Modifier) {
-    val tint = if (active) Color(0xFFA7F3D0) else Color(0xFF34D399)
+    val tint = if (active) Color(0xFFFFEDD5) else Color(0xFFF97316)
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height

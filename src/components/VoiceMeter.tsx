@@ -9,8 +9,8 @@ interface VoiceMeterProps {
 }
 
 const BAR_WEIGHTS = [
-  0.28, 0.42, 0.56, 0.72, 0.86, 0.94, 1.0, 0.9, 0.98, 0.84,
-  0.84, 0.98, 0.9, 1.0, 0.94, 0.86, 0.72, 0.56, 0.42, 0.28,
+  0.24, 0.36, 0.5, 0.64, 0.78, 0.88, 0.96, 1.0, 0.9, 0.98, 0.84, 0.76,
+  0.76, 0.84, 0.98, 0.9, 1.0, 0.96, 0.88, 0.78, 0.64, 0.5, 0.36, 0.24,
 ];
 
 export const VoiceMeter: React.FC<VoiceMeterProps> = ({
@@ -21,17 +21,17 @@ export const VoiceMeter: React.FC<VoiceMeterProps> = ({
   label,
 }) => {
   const activeLevel = isTransmitting
-    ? Math.max(0.16, localLevel)
+    ? Math.max(0.18, localLevel)
     : hasActivePeerTalking
-      ? Math.max(0.16, remoteLevel)
+      ? Math.max(0.18, remoteLevel)
       : 0.08;
 
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-950 px-3.5 py-3 text-slate-100 sm:px-4 sm:py-4">
+    <div className="rounded-2xl border border-slate-800/90 bg-[#0B0F17] px-3.5 py-2.5 text-slate-100 sm:px-4 sm:py-3.5">
       <div className="flex items-center justify-between gap-3">
-        <span className="truncate text-xs font-medium text-slate-300">{label}</span>
+        <span className="truncate text-[11px] font-medium text-slate-300 sm:text-xs">{label}</span>
         <span
-          className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums sm:text-xs ${
+          className={`shrink-0 font-mono text-[10px] font-semibold tracking-wider tabular-nums sm:text-xs ${
             isTransmitting
               ? 'text-orange-400'
               : hasActivePeerTalking
@@ -44,11 +44,11 @@ export const VoiceMeter: React.FC<VoiceMeterProps> = ({
       </div>
 
       <div
-        className="mt-2.5 flex h-9 items-center justify-between gap-1 sm:mt-3.5 sm:h-12"
+        className="mt-2 flex h-7 items-center justify-between gap-[3px] sm:mt-3 sm:h-11 sm:gap-1"
         aria-hidden="true"
       >
         {BAR_WEIGHTS.map((weight, idx) => {
-          const scale = Math.min(1, Math.max(0.12, activeLevel * weight * 1.2));
+          const scale = Math.min(1, Math.max(0.14, activeLevel * weight * 1.25));
           const barColor = isTransmitting
             ? 'bg-orange-500'
             : hasActivePeerTalking
@@ -61,7 +61,7 @@ export const VoiceMeter: React.FC<VoiceMeterProps> = ({
               className={`h-full flex-1 rounded-full transition-transform duration-100 ease-out origin-center ${barColor}`}
               style={{
                 transform: `scaleY(${scale.toFixed(3)})`,
-                opacity: isTransmitting || hasActivePeerTalking ? 0.95 : 0.45,
+                opacity: isTransmitting || hasActivePeerTalking ? 0.96 : 0.45,
               }}
             />
           );
