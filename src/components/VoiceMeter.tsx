@@ -8,7 +8,10 @@ interface VoiceMeterProps {
   label: string;
 }
 
-const BAR_WEIGHTS = [0.42, 0.68, 0.92, 1.0, 0.86, 0.95, 0.72, 0.55, 0.88, 1.0, 0.76, 0.48];
+const BAR_WEIGHTS = [
+  0.28, 0.42, 0.56, 0.72, 0.86, 0.94, 1.0, 0.9, 0.98, 0.84,
+  0.84, 0.98, 0.9, 1.0, 0.94, 0.86, 0.72, 0.56, 0.42, 0.28,
+];
 
 export const VoiceMeter: React.FC<VoiceMeterProps> = ({
   localLevel,
@@ -17,36 +20,48 @@ export const VoiceMeter: React.FC<VoiceMeterProps> = ({
   hasActivePeerTalking,
   label,
 }) => {
-  const activeLevel = isTransmitting ? Math.max(0.14, localLevel) : hasActivePeerTalking ? Math.max(0.14, remoteLevel) : 0.06;
+  const activeLevel = isTransmitting
+    ? Math.max(0.16, localLevel)
+    : hasActivePeerTalking
+      ? Math.max(0.16, remoteLevel)
+      : 0.08;
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/60">
-      <div className="flex items-center justify-between gap-4">
-        <span className="text-xs font-medium text-slate-600 dark:text-slate-400">{label}</span>
-        <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-          {isTransmitting ? 'TX Audio' : hasActivePeerTalking ? 'RX Audio' : 'Standby'}
+    <div className="rounded-2xl border border-slate-800 bg-slate-950 px-3.5 py-3 text-slate-100 sm:px-4 sm:py-4">
+      <div className="flex items-center justify-between gap-3">
+        <span className="truncate text-xs font-medium text-slate-300">{label}</span>
+        <span
+          className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums sm:text-xs ${
+            isTransmitting
+              ? 'text-orange-400'
+              : hasActivePeerTalking
+                ? 'text-emerald-400'
+                : 'text-slate-500'
+          }`}
+        >
+          {isTransmitting ? 'TX LIVE' : hasActivePeerTalking ? 'RX LIVE' : 'STANDBY'}
         </span>
       </div>
 
       <div
-        className="mt-2.5 flex h-9 items-center justify-between gap-1.5"
+        className="mt-2.5 flex h-9 items-center justify-between gap-1 sm:mt-3.5 sm:h-12"
         aria-hidden="true"
       >
         {BAR_WEIGHTS.map((weight, idx) => {
-          const scale = Math.min(1, Math.max(0.12, activeLevel * weight * 1.15));
+          const scale = Math.min(1, Math.max(0.12, activeLevel * weight * 1.2));
           const barColor = isTransmitting
-            ? 'bg-orange-600 dark:bg-orange-500'
+            ? 'bg-orange-500'
             : hasActivePeerTalking
-              ? 'bg-emerald-600 dark:bg-emerald-500'
-              : 'bg-slate-300 dark:bg-slate-700';
+              ? 'bg-emerald-400'
+              : 'bg-slate-700';
 
           return (
             <div
               key={idx}
-              className={`h-full flex-1 rounded-sm transition-transform duration-100 ease-out origin-center ${barColor}`}
+              className={`h-full flex-1 rounded-full transition-transform duration-100 ease-out origin-center ${barColor}`}
               style={{
                 transform: `scaleY(${scale.toFixed(3)})`,
-                opacity: isTransmitting || hasActivePeerTalking ? 0.95 : 0.6,
+                opacity: isTransmitting || hasActivePeerTalking ? 0.95 : 0.45,
               }}
             />
           );

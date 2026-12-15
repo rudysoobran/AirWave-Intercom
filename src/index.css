@@ -8,6 +8,10 @@
 }
 
 @layer base {
+  html, body {
+    overflow-x: hidden;
+  }
+
   html {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
@@ -16,6 +20,10 @@
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
   }
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 .pb-safe {

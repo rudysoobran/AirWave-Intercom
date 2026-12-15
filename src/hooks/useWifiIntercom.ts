@@ -77,6 +77,7 @@ export function useWifiIntercom() {
     }
   });
   const [channel, setChannel] = useState<string | null>(null);
+  const [autoChannel, setAutoChannel] = useState<string | null>(null);
   const [isPublicChannel, setIsPublicChannel] = useState<boolean>(true);
   const [talkMode, setTalkMode] = useState<TalkMode>('ptt');
   const [isTalking, setIsTalking] = useState<boolean>(false);
@@ -99,6 +100,7 @@ export function useWifiIntercom() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const manualLeftRef = useRef<boolean>(false);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
@@ -153,61 +155,74 @@ export function useWifiIntercom() {
     });
   }, []);
 
-  const ensureMicrophone = useCallback(async (): Promise<MediaStream | null> => {
-    if (localStreamRef.current) {
-      const activeTracks = localStreamRef.current.getAudioTracks().filter((t) => t.readyState === 'live');
-      if (activeTracks.length > 0) {
-        setMicReady(true);
-        setMicError(null);
-        return localStreamRef.current;
-      }
-    }
-
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setMicError('Microphone access requires HTTPS or localhost on Android.');
-      return null;
-    }
-
-    try {
-      const {echoCancellation, noiseSuppression, autoGainControl} = audioSettingsRef.current;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation,
-          noiseSuppression,
-          autoGainControl,
-        },
-        video: false,
-      });
-
-      localStreamRef.current = stream;
-      setMicReady(true);
-      setMicError(null);
-      syncTrackTransmission(isTalkingRef.current, isMutedRef.current, talkModeRef.current);
-
-      // Attach local tracks to any already-open peer connections
-      for (const pc of peerConnectionsRef.current.values()) {
-        const senders = pc.getSenders();
-        for (const track of stream.getAudioTracks()) {
-          const existing = senders.find((s) => s.track?.kind === 'audio');
-          if (existing) {
-            await existing.replaceTrack(track);
-          } else {
-            pc.addTrack(track, stream);
-          }
+  const ensureMicrophone = useCallback(
+    async (options?: {silent?: boolean}): Promise<MediaStream | null> => {
+      if (localStreamRef.current) {
+        const activeTracks = localStreamRef.current
+          .getAudioTracks()
+          .filter((t) => t.readyState === 'live');
+        if (activeTracks.length > 0) {
+          setMicReady(true);
+          setMicError(null);
+          return localStreamRef.current;
         }
       }
 
-      return stream;
-    } catch (err) {
-      const message =
-        err instanceof DOMException && err.name === 'NotAllowedError'
-          ? 'Microphone permission denied. Allow microphone access in Chrome/Android settings to transmit voice.'
-          : 'Could not access phone microphone. Check that no other app is locking it.';
-      setMicError(message);
-      setMicReady(false);
-      return null;
-    }
-  }, [syncTrackTransmission]);
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        if (!options?.silent) {
+          setMicError('Microphone access requires HTTPS or localhost on Android.');
+        }
+        return null;
+      }
+
+      try {
+        const {echoCancellation, noiseSuppression, autoGainControl} = audioSettingsRef.current;
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation,
+            noiseSuppression,
+            autoGainControl,
+          },
+          video: false,
+        });
+
+        localStreamRef.current = stream;
+        setMicReady(true);
+        setMicError(null);
+        syncTrackTransmission(isTalkingRef.current, isMutedRef.current, talkModeRef.current);
+
+        // Attach local tracks to existing audio transceivers without requiring renegotiation
+        for (const pc of peerConnectionsRef.current.values()) {
+          const transceivers = pc.getTransceivers();
+          for (const track of stream.getAudioTracks()) {
+            const audioTransceiver = transceivers.find(
+              (t) =>
+                t.receiver.track?.kind === 'audio' ||
+                t.sender.track?.kind === 'audio',
+            );
+            if (audioTransceiver) {
+              await audioTransceiver.sender.replaceTrack(track);
+            } else {
+              pc.addTrack(track, stream);
+            }
+          }
+        }
+
+        return stream;
+      } catch (err) {
+        if (!options?.silent) {
+          const message =
+            err instanceof DOMException && err.name === 'NotAllowedError'
+              ? 'Microphone permission denied. Allow microphone access in Chrome/Android settings to transmit voice.'
+              : 'Could not access phone microphone. Check that no other app is locking it.';
+          setMicError(message);
+        }
+        setMicReady(false);
+        return null;
+      }
+    },
+    [syncTrackTransmission],
+  );
 
   const cleanupPeerConnection = useCallback((peerId: string) => {
     const pc = peerConnectionsRef.current.get(peerId);
@@ -479,6 +494,9 @@ export function useWifiIntercom() {
 
         if (type === 'session:init') {
           setSelfId(String(msg.peerId || ''));
+          if (typeof msg.autoChannel === 'string' && msg.autoChannel) {
+            setAutoChannel(msg.autoChannel);
+          }
           if (Array.isArray(msg.rooms)) {
             setLobbyRooms(msg.rooms as RoomSummary[]);
           }
@@ -615,12 +633,16 @@ export function useWifiIntercom() {
   }, [cleanupAllPeers, cleanupPeerConnection, createPeerConnection, flushPendingIce, selfId, sendWs]);
 
   const joinChannel = useCallback(
-    async (rawChannel: string, options?: {isPublic?: boolean}) => {
+    async (
+      rawChannel: string,
+      options?: {isPublic?: boolean; silentMic?: boolean; syncUrl?: boolean},
+    ) => {
       const cleanChannel = rawChannel.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20);
       if (!cleanChannel) return;
 
+      manualLeftRef.current = false;
       getSharedAudioContext();
-      await ensureMicrophone();
+      await ensureMicrophone({silent: options?.silentMic});
 
       cleanupAllPeers();
       setMessages([]);
@@ -639,19 +661,21 @@ export function useWifiIntercom() {
         mode: talkModeRef.current,
       });
 
-      // Sync channel URL query for easy sharing
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('channel', cleanChannel);
-        window.history.replaceState({}, '', url.toString());
-      } catch {
-        // Ignore history restriction
+      if (options?.syncUrl !== false) {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set('channel', cleanChannel);
+          window.history.replaceState({}, '', url.toString());
+        } catch {
+          // Ignore history restriction
+        }
       }
     },
     [cleanupAllPeers, ensureMicrophone, sendWs, syncTrackTransmission],
   );
 
   const leaveChannel = useCallback(() => {
+    manualLeftRef.current = true;
     setIsTalking(false);
     syncTrackTransmission(false, isMutedRef.current, talkModeRef.current);
     sendWs({type: 'channel:leave'});
@@ -766,6 +790,8 @@ export function useWifiIntercom() {
     deviceName,
     updateDeviceName,
     channel,
+    autoChannel,
+    manualLeftRef,
     isPublicChannel,
     togglePublicVisibility,
     talkMode,

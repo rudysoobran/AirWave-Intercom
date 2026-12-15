@@ -202,11 +202,13 @@ async function startServer() {
     };
     peers.set(peerId, peer);
 
-    // Send initial identity and open nearby channels
+    // Send initial identity, automatic same-Wi-Fi channel, and open nearby channels
+    const autoChannel = `WIFI-${networkHash.slice(0, 4).toUpperCase()}`;
     safeSend(ws, {
       type: 'session:init',
       peerId,
       networkHash,
+      autoChannel,
       rooms: getPublicRoomsForViewer(networkHash),
     });
 
